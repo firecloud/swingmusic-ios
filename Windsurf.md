@@ -31,3 +31,7 @@
 
 ## 2026-12-22 — 切换 GitHub Actions Runner 至 `macos-26`
 - 修改 [.github/workflows/build-ipa.yml](file:///h:/swingmusic/.github/workflows/build-ipa.yml)：由排队的 `macos-15` 切换为主力空闲池 `macos-26`。
+
+## 2026-12-22 — 修复 NSLock.withLock iOS 15 命名冲突并切换至 `macos-15-intel` 规避 arm64 拥堵
+- 修改 [APIClient.swift](file:///h:/swingmusic/SwingMusicIOS/Networking/APIClient.swift)：将自定义扩展 `NSLock.withLock` 重命名为 `synchronized`，避免与 iOS 16+ Foundation `NSLocking.withLock` 产生编译冲突。
+- 修改 [.github/workflows/build-ipa.yml](file:///h:/swingmusic/.github/workflows/build-ipa.yml)：GitHub 官方提示 `macOS arm64` 池容量紧张导致排队超时，切换至 `macos-15-intel` 池交叉编译 iOS arm64 IPA。

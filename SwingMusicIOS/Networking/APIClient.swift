@@ -44,15 +44,15 @@ final class APIClient {
     var onSessionExpired: (() -> Void)?
 
     var baseURL: String {
-        lock.withLock { _baseURL }
+        lock.synchronized { _baseURL }
     }
 
     var accessToken: String {
-        lock.withLock { _accessToken }
+        lock.synchronized { _accessToken }
     }
 
     var refreshToken: String {
-        lock.withLock { _refreshToken }
+        lock.synchronized { _refreshToken }
     }
 
     private init() {
@@ -65,7 +65,7 @@ final class APIClient {
 
     /// 配置连接与令牌
     func configure(baseURL: String, accessToken: String, refreshToken: String) {
-        lock.withLock {
+        lock.synchronized {
             _baseURL = baseURL
             _accessToken = accessToken
             _refreshToken = refreshToken
@@ -73,7 +73,7 @@ final class APIClient {
     }
 
     func updateTokens(accessToken: String, refreshToken: String) {
-        lock.withLock {
+        lock.synchronized {
             _accessToken = accessToken
             _refreshToken = refreshToken
         }
@@ -82,7 +82,7 @@ final class APIClient {
     }
 
     func clearCredentials() {
-        lock.withLock {
+        lock.synchronized {
             _accessToken = ""
             _refreshToken = ""
         }
@@ -227,14 +227,14 @@ final class APIClient {
 
     /// 合并并发的 Token 刷新请求，避免同时多次刷新
     func performTokenRefresh() async -> Bool {
-        let existingTask: Task<Bool, Never>? = lock.withLock { refreshTask }
+        let existingTask: Task<Bool, Never>? = lock.synchronized { refreshTask }
         if let existing = existingTask {
             return await existing.value
         }
 
         let task = Task<Bool, Never> {
             defer {
-                self.lock.withLock { self.refreshTask = nil }
+                self.lock.synchronized { self.refreshTask = nil }
             }
             let rt = self.refreshToken
             guard !rt.isEmpty, let url = try? self.makeURL(path: "/auth/refresh") else {
@@ -258,7 +258,7 @@ final class APIClient {
             }
         }
 
-        lock.withLock { refreshTask = task }
+        lock.synchronized { refreshTask = task }
         return await task.value
     }
 
@@ -604,7 +604,7 @@ final class APIClient {
 }
 
 private extension NSLock {
-    func withLock<T>(_ body: () -> T) -> T {
+    func synchronized<T>(_ body: () -> T) -> T {
         lock()
         defer { unlock() }
         return body()
