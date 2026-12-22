@@ -28,3 +28,6 @@
 
 ## 2026-12-22 — 修复 Xcode 16.4 编译 SFBAudioEngine 缺失 `std::jthread` 报错
 - 修改 [project.yml](file:///h:/swingmusic/project.yml) 与 [.github/workflows/build-ipa.yml](file:///h:/swingmusic/.github/workflows/build-ipa.yml)：添加 `OTHER_CPLUSPLUSFLAGS='$(inherited) -fexperimental-library'` 以在 Xcode 16.4 libc++ 中启用 C++20 `std::jthread` / `std::stop_token`。
+
+## 2026-12-22 — 切换 GitHub Actions Runner 至 `macos-26`
+- 修改 [.github/workflows/build-ipa.yml](file:///h:/swingmusic/.github/workflows/build-ipa.yml)：由排队的 `macos-15` 切换为主力空闲池 `macos-26`。
