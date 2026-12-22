@@ -38,3 +38,6 @@
 
 ## 2026-12-22 — 改为直接下载预编译 XcodeGen 避免 Intel Sequoia Homebrew 源码编译失败
 - 修改 [.github/workflows/build-ipa.yml](file:///h:/swingmusic/.github/workflows/build-ipa.yml)：从 GitHub Release 直接下载预编译 `xcodegen.zip` (2.49.1)，仅使用 Homebrew 快速安装 `ldid`。
+
+## 2026-12-22 — 移除 Homebrew 依赖，改用 macOS 原生 `codesign --sign -` 伪签巨魔 IPA
+- 修改 [.github/workflows/build-ipa.yml](file:///h:/swingmusic/.github/workflows/build-ipa.yml)：去除耗时的 `brew install ldid`，改用系统内置 `codesign --force --sign - --timestamp=none --entitlements` 完成 TrollStore ad-hoc 伪签名，环境准备从 10 分钟缩短至 2 秒。

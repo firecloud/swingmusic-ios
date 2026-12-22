@@ -32,7 +32,7 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Install XcodeGen (prebuilt) and ldid
+      - name: Install XcodeGen (prebuilt)
         run: |
           curl -fSL -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip"
           rm -rf /tmp/xcodegen
@@ -41,8 +41,6 @@ jobs:
           chmod +x "$XCODEGEN_BIN"
           echo "XCODEGEN_BIN=$XCODEGEN_BIN" >> "$GITHUB_ENV"
           "$XCODEGEN_BIN" --version
-
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install ldid
 
       - name: Cache SwiftPM packages
         uses: actions/cache@v4
@@ -82,7 +80,7 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             OTHER_CPLUSPLUSFLAGS='$(inherited) -fexperimental-library'
 
-      - name: Ad-hoc sign with ldid & package TrollStore .ipa
+      - name: Ad-hoc sign with codesign & package TrollStore .ipa
         run: |
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/SwingMusic.app"
           if [ ! -d "$APP_PATH" ]; then
@@ -90,15 +88,16 @@ jobs:
             exit 1
           fi
 
-          # 清理可能残留的签名目录并使用 ldid 伪签主程序及内嵌动态库（适配 TrollStore）
+          # 清理残留签名并使用 macOS 原生 codesign 对内嵌动态库与主程序做 ad-hoc 伪签（适配 TrollStore）
           rm -rf "$APP_PATH/_CodeSignature"
           if [ -d "$APP_PATH/Frameworks" ]; then
             find "$APP_PATH/Frameworks" \( -name "*.framework" -o -name "*.dylib" \) -print0 | while IFS= read -r -d '' fw; do
               rm -rf "$fw/_CodeSignature"
-              ldid -S "$fw"
+              codesign --force --sign - --timestamp=none "$fw"
             done
           fi
-          ldid -SSwingMusicIOS/Resources/Entitlements.plist "$APP_PATH"
+          codesign --force --sign - --timestamp=none --entitlements SwingMusicIOS/Resources/Entitlements.plist "$APP_PATH"
+          codesign -dvv "$APP_PATH" 2>&1 || true
 
           rm -rf build/Payload build/*.ipa
           mkdir -p build/Payload
