@@ -1,0 +1,19 @@
+# Xcode / XcodeGen
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+build/
+Payload/
+*.ipa
+*.dSYM
+*.xcuserstate
+xcuserdata/
+
+# SwiftPM
+.swiftpm/
+.build/
+
+# macOS / Windows
+.DS_Store
+Thumbs.db
+desktop.ini
