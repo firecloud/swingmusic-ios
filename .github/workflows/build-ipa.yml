@@ -28,6 +28,7 @@ jobs:
 
       - name: Check Xcode environment
         run: |
+          ls -d /Applications/Xcode*.app || true
           xcodebuild -version
           swift --version
 
@@ -70,7 +71,8 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
-            ONLY_ACTIVE_ARCH=NO
+            ONLY_ACTIVE_ARCH=NO \
+            OTHER_CPLUSPLUSFLAGS='$(inherited) -fexperimental-library'
 
       - name: Ad-hoc sign with ldid & package TrollStore .ipa
         run: |

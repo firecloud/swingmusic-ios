@@ -25,3 +25,6 @@
   - `SessionStore`、`LibraryViewModel`、`FolderBrowserViewModel`、`PlaylistViewModel`
   - `LoginView`、`HomeView`、`FolderBrowserView`、`LibraryView`、`AlbumDetailView`、`ArtistDetailView`、`OfflineView`、`PlaylistsView`、`PlaylistDetailView`、`SearchView`、`MiniPlayerBar`、`FullPlayerView`、`QueueSheetView`、`SettingsView`、`ContentView`、`SwingMusicIOSApp`。
 - 新增 [README.md](file:///h:/swingmusic/README.md)：提供 GitHub Actions 打包与 TrollStore 安装说明。
+
+## 2026-12-22 — 修复 Xcode 16.4 编译 SFBAudioEngine 缺失 `std::jthread` 报错
+- 修改 [project.yml](file:///h:/swingmusic/project.yml) 与 [.github/workflows/build-ipa.yml](file:///h:/swingmusic/.github/workflows/build-ipa.yml)：添加 `OTHER_CPLUSPLUSFLAGS='$(inherited) -fexperimental-library'` 以在 Xcode 16.4 libc++ 中启用 C++20 `std::jthread` / `std::stop_token`。
