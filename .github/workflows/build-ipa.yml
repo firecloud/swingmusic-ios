@@ -32,9 +32,17 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Install XcodeGen and ldid
+      - name: Install XcodeGen (prebuilt) and ldid
         run: |
-          brew install xcodegen ldid
+          curl -fSL -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip"
+          rm -rf /tmp/xcodegen
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          XCODEGEN_BIN="$(find /tmp/xcodegen -type f -name xcodegen | head -n 1)"
+          chmod +x "$XCODEGEN_BIN"
+          echo "XCODEGEN_BIN=$XCODEGEN_BIN" >> "$GITHUB_ENV"
+          "$XCODEGEN_BIN" --version
+
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install ldid
 
       - name: Cache SwiftPM packages
         uses: actions/cache@v4
@@ -48,7 +56,7 @@ jobs:
 
       - name: Generate Xcode project via XcodeGen
         run: |
-          xcodegen generate --spec project.yml
+          "$XCODEGEN_BIN" generate --spec project.yml
 
       - name: Resolve SwiftPM dependencies (SFBAudioEngine)
         run: |
