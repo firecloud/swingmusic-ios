@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Swing Music v3.0.0 登录界面
-/// 支持：1. 账号密码登录 2. Pair Device 6位配对码登录 3. 直入离线播放模式
+/// 支持：1. 同时配置局域网 IP + 外网域名自动切换 2. 账号密码或 Pair Device 配对码登录 3. 离线模式直入
 struct LoginView: View {
     @EnvironmentObject var session: SessionStore
     @ObservedObject private var cache = AudioCacheManager.shared
@@ -12,7 +12,8 @@ struct LoginView: View {
     }
 
     @State private var mode: LoginMode = .credentials
-    @State private var serverURL: String = ""
+    @State private var localServerURL: String = ""
+    @State private var remoteServerURL: String = ""
     @State private var username: String = ""
     @State private var password: String = ""
     @State private var pairCode: String = ""
@@ -21,18 +22,18 @@ struct LoginView: View {
     var body: some View {
         NavigationView {
             ScrollView {
-                VStack(spacing: 24) {
+                VStack(spacing: 22) {
                     VStack(spacing: 10) {
                         Image(systemName: "music.quarternote.3")
-                            .font(.system(size: 54))
+                            .font(.system(size: 52))
                             .foregroundColor(.accentColor)
-                            .padding(.top, 24)
+                            .padding(.top, 20)
 
                         Text("Swing Music")
                             .font(.largeTitle)
                             .bold()
 
-                        Text("iOS 15 原生客户端 · 适配服务端 v3.0.0")
+                        Text("iOS 15 原生客户端 · 内外网自动无缝切换")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }
@@ -45,10 +46,16 @@ struct LoginView: View {
 
                     VStack(spacing: 14) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("服务器地址")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            TextField("例如 http://192.168.1.10:1970", text: $serverURL)
+                            HStack {
+                                Label("局域网地址（在家 Wi-Fi 优先直连）", systemImage: "wifi")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Text("选填")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            TextField("例如 http://192.168.1.10:1970", text: $localServerURL)
                                 .keyboardType(.URL)
                                 .textInputAutocapitalization(.never)
                                 .disableAutocorrection(true)
@@ -56,6 +63,30 @@ struct LoginView: View {
                                 .background(Color(UIColor.secondarySystemBackground))
                                 .cornerRadius(10)
                         }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Label("公网域名（外出自动切换）", systemImage: "globe")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Text("选填")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            TextField("例如 https://music.example.com", text: $remoteServerURL)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .disableAutocorrection(true)
+                                .padding(12)
+                                .background(Color(UIColor.secondarySystemBackground))
+                                .cornerRadius(10)
+                        }
+
+                        Text("提示：两个地址填同一个服务器，在家连 Wi-Fi 自动走局域网 IP，外出自动切域名，无需重新登录（至少填一项，也可登录后在设置里补填）。")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
                         if mode == .credentials {
                             VStack(alignment: .leading, spacing: 6) {
@@ -138,8 +169,11 @@ struct LoginView: View {
             }
             .navigationBarHidden(true)
             .onAppear {
-                if serverURL.isEmpty {
-                    serverURL = session.serverURL
+                if localServerURL.isEmpty {
+                    localServerURL = session.localServerURL
+                }
+                if remoteServerURL.isEmpty {
+                    remoteServerURL = session.remoteServerURL
                 }
                 if username.isEmpty {
                     username = session.lastUsername
@@ -150,7 +184,9 @@ struct LoginView: View {
     }
 
     private var canSubmit: Bool {
-        let hasServer = !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasLocal = !localServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasRemote = !remoteServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasServer = hasLocal || hasRemote
         if mode == .credentials {
             return hasServer && !username.isEmpty && !password.isEmpty
         } else {
@@ -162,9 +198,18 @@ struct LoginView: View {
         isLoading = true
         defer { isLoading = false }
         if mode == .credentials {
-            _ = await session.login(rawServerURL: serverURL, username: username, password: password)
+            _ = await session.login(
+                rawLocalURL: localServerURL,
+                rawRemoteURL: remoteServerURL,
+                username: username,
+                password: password
+            )
         } else {
-            _ = await session.loginWithPairCode(rawServerURL: serverURL, pairCode: pairCode)
+            _ = await session.loginWithPairCode(
+                rawLocalURL: localServerURL,
+                rawRemoteURL: remoteServerURL,
+                pairCode: pairCode
+            )
         }
     }
 }

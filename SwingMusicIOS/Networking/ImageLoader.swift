@@ -24,8 +24,16 @@ final class ImageCacheManager {
         session = URLSession(configuration: config)
     }
 
+    /// 使用路径与查询参数作为缓存键（剥离内外网 Host），保证内网与外网域名共享同一份封面缓存
     private func cacheKey(for url: URL) -> String {
-        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        var keySource = url.path
+        if let query = url.query, !query.isEmpty {
+            keySource += "?\(query)"
+        }
+        if keySource.isEmpty {
+            keySource = url.absoluteString
+        }
+        let digest = SHA256.hash(data: Data(keySource.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 

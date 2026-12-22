@@ -1,26 +1,114 @@
 import SwiftUI
 
-/// 设置与缓存管理页
+/// 设置、内外网线路切换与缓存管理页
 struct SettingsView: View {
     @EnvironmentObject var session: SessionStore
+    @ObservedObject private var router = EndpointRouter.shared
     @ObservedObject private var cache = AudioCacheManager.shared
 
     @State private var showLogoutConfirm: Bool = false
+    @State private var showEditEndpointsSheet: Bool = false
 
     private let cacheLimitsMB = [512, 1024, 2048, 5120]
 
     var body: some View {
         Form {
-            Section(header: Text("服务器与账号")) {
+            // MARK: - 内外网自动切换状态与配置
+            Section(
+                header: Text("内外网自动切换"),
+                footer: Text("自动模式下：连接 Wi-Fi 时优先探测局域网 IP（1.2 秒快速检测），在家直接内网满速直连；在公司 Wi-Fi 或移动网络下自动无缝切至公网域名，且共享同一份登录态与封面缓存。")
+            ) {
                 HStack {
-                    Text("服务器地址")
+                    Text("当前生效线路")
                     Spacer()
-                    Text(session.serverURL.isEmpty ? "离线模式" : session.serverURL)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(endpointDotColor)
+                            .frame(width: 8, height: 8)
+                        Text(router.activeEndpoint.badgeText)
+                            .font(.subheadline.bold())
+                            .foregroundColor(endpointDotColor)
+                    }
+                }
+
+                if !router.activeEndpoint.url.isEmpty {
+                    HStack {
+                        Text("当前连接地址")
+                        Spacer()
+                        Text(router.activeEndpoint.url)
+                            .font(.caption.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                HStack {
+                    Text("设备网络环境")
+                    Spacer()
+                    Text(router.networkSummary)
                         .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+
+                HStack {
+                    Label("局域网 IP", systemImage: "wifi")
+                    Spacer()
+                    Text(session.localServerURL.isEmpty ? "未设置" : session.localServerURL)
+                        .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
 
+                HStack {
+                    Label("公网域名", systemImage: "globe")
+                    Spacer()
+                    Text(session.remoteServerURL.isEmpty ? "未设置" : session.remoteServerURL)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Picker("线路切换策略", selection: Binding(
+                    get: { session.routeMode },
+                    set: { newMode in
+                        Task {
+                            await session.updateEndpoints(
+                                rawLocalURL: session.localServerURL,
+                                rawRemoteURL: session.remoteServerURL,
+                                mode: newMode
+                            )
+                        }
+                    }
+                )) {
+                    ForEach(ConnectionRouteMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                Button {
+                    showEditEndpointsSheet = true
+                } label: {
+                    Label("编辑局域网 / 公网地址", systemImage: "pencil")
+                }
+
+                Button {
+                    Task {
+                        _ = await router.resolveBestEndpoint()
+                    }
+                } label: {
+                    HStack {
+                        Label("立即重新探测最优线路", systemImage: "arrow.triangle.2.circlepath")
+                        Spacer()
+                        if router.isProbing {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(router.isProbing)
+            }
+
+            // MARK: - 账号
+            Section(header: Text("账号信息")) {
                 HStack {
                     Text("当前用户")
                     Spacer()
@@ -36,6 +124,7 @@ struct SettingsView: View {
                 }
             }
 
+            // MARK: - 播放与缓存策略
             Section(
                 header: Text("播放与缓存策略"),
                 footer: Text("开启边听边存后，在线播放的歌曲（含 OGG / Opus / FLAC）会自动缓存到本地，二次播放零流量且断网可听。")
@@ -94,7 +183,7 @@ struct SettingsView: View {
                 HStack {
                     Text("目标系统")
                     Spacer()
-                    Text("iOS 15.0+ (TrollStore 适配)")
+                    Text("iOS 15.0+ (TrollStore 适配 · v1.1.0)")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -105,11 +194,96 @@ struct SettingsView: View {
         .onAppear {
             cache.refreshStats()
         }
+        .sheet(isPresented: $showEditEndpointsSheet) {
+            EditEndpointsSheet()
+                .environmentObject(session)
+        }
         .confirmationDialog("确定退出当前登录状态吗？（已下载的离线歌曲会保留）", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) {
                 session.logout()
             }
             Button("取消", role: .cancel) {}
+        }
+    }
+
+    private var endpointDotColor: Color {
+        switch router.activeEndpoint {
+        case .local: return .green
+        case .remote: return .blue
+        case .none: return .secondary
+        }
+    }
+}
+
+/// 编辑局域网 IP 与公网域名弹窗（100% 兼容 iOS 15）
+private struct EditEndpointsSheet: View {
+    @EnvironmentObject var session: SessionStore
+    @Environment(\.presentationMode) private var presentationMode
+
+    @State private var localURL: String = ""
+    @State private var remoteURL: String = ""
+    @State private var mode: ConnectionRouteMode = .auto
+    @State private var isSaving: Bool = false
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(
+                    header: Text("局域网地址（家里 Wi-Fi 优先）"),
+                    footer: Text("例如 http://192.168.1.10:1970（未写协议默认补 http://）")
+                ) {
+                    TextField("http://192.168.x.x:1970", text: $localURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+                }
+
+                Section(
+                    header: Text("公网域名（外出自动切换）"),
+                    footer: Text("例如 https://music.example.com（未写协议默认补 https://）")
+                ) {
+                    TextField("https://music.example.com", text: $remoteURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+                }
+
+                Section(header: Text("切换策略")) {
+                    Picker("切换策略", selection: $mode) {
+                        ForEach(ConnectionRouteMode.allCases) { item in
+                            Text(item.displayName).tag(item)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                }
+            }
+            .navigationTitle("配置内外网地址")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { presentationMode.wrappedValue.dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        Task {
+                            isSaving = true
+                            await session.updateEndpoints(
+                                rawLocalURL: localURL,
+                                rawRemoteURL: remoteURL,
+                                mode: mode
+                            )
+                            isSaving = false
+                            presentationMode.wrappedValue.dismiss()
+                        }
+                    }
+                    .disabled((localURL.trimmingCharacters(in: .whitespaces).isEmpty && remoteURL.trimmingCharacters(in: .whitespaces).isEmpty) || isSaving)
+                }
+            }
+            .onAppear {
+                localURL = session.localServerURL
+                remoteURL = session.remoteServerURL
+                mode = session.routeMode
+            }
         }
     }
 }

@@ -41,3 +41,16 @@
 
 ## 2026-12-22 — 移除 Homebrew 依赖，改用 macOS 原生 `codesign --sign -` 伪签巨魔 IPA
 - 修改 [.github/workflows/build-ipa.yml](file:///h:/swingmusic/.github/workflows/build-ipa.yml)：去除耗时的 `brew install ldid`，改用系统内置 `codesign --force --sign - --timestamp=none --entitlements` 完成 TrollStore ad-hoc 伪签名，环境准备从 10 分钟缩短至 2 秒。
+
+## 2026-12-22 — GitHub Actions 构建通过并发布 Release v1.0.0
+- GitHub Actions Run `51064475148`（commit `1834354`）在 `macos-15-intel` 上全流程通过，成功编译并完成主程序及所有内嵌解码 Frameworks 的 `codesign` 伪签。
+- 已下载 `.ipa` 至本地 [SwingMusic-1.0.0-iOS15-TrollStore.ipa](file:///h:/swingmusic/dist/SwingMusic-1.0.0-iOS15-TrollStore.ipa)（3.14 MB），并将 `dist/` 加入 [.gitignore](file:///h:/swingmusic/.gitignore)。
+- 已发布 GitHub Release `v1.0.0` 并上传 `.ipa` 附件。
+
+## 2026-12-23 — 新增内外网双地址自动无缝切换（v1.1.0）
+- 新增 [EndpointRouter.swift](file:///h:/swingmusic/SwingMusicIOS/Networking/EndpointRouter.swift)：基于 `Network.framework` (`NWPathMonitor`) 实时监听 Wi-Fi / 蜂窝网络切换；蜂窝下直连公网域名，Wi-Fi 下 1.2 秒极速免认证探测局域网 `/onboarding-data`，可达切局域网直连、不可达自动切公网域名，支持请求超时自动 Failover。
+- 更新 [AuthModels.swift](file:///h:/swingmusic/SwingMusicIOS/Models/AuthModels.swift) 与 [SessionStore.swift](file:///h:/swingmusic/SwingMusicIOS/ViewModels/SessionStore.swift)：支持同时保存局域网 IP 与公网域名（兼容 v1.0.0 旧配置自动迁移），共用同一套登录 Token 无需重登。
+- 更新 [APIClient.swift](file:///h:/swingmusic/SwingMusicIOS/Networking/APIClient.swift)：支持运行时无缝切换 `baseURL` 并在网络异常时自动触发备用线路故障转移重试。
+- 更新 [ImageLoader.swift](file:///h:/swingmusic/SwingMusicIOS/Networking/ImageLoader.swift)：封面缓存键剥离 Host 仅保留路径与参数，实现内外网共享同一份本地封面缓存。
+- 更新 [LoginView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Auth/LoginView.swift)、[SettingsView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Settings/SettingsView.swift) 与 [SwingMusicIOSApp.swift](file:///h:/swingmusic/SwingMusicIOS/App/SwingMusicIOSApp.swift)：新增双地址输入与随时编辑界面、当前线路实时状态徽章、一键重新探测以及 App 回到前台自动复测。
+- 更新 [project.yml](file:///h:/swingmusic/project.yml)：版本号升级至 `1.1.0` (build 2)。

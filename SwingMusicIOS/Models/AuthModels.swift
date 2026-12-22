@@ -1,15 +1,86 @@
 import Foundation
 
-/// 服务器连接配置（持久化于 UserDefaults / Keychain）
+/// 服务器线路切换模式
+enum ConnectionRouteMode: String, Codable, CaseIterable, Identifiable {
+    case auto = "auto"
+    case localOnly = "localOnly"
+    case remoteOnly = "remoteOnly"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .auto: return "自动切换（推荐）"
+        case .localOnly: return "仅使用局域网"
+        case .remoteOnly: return "仅使用公网域名"
+        }
+    }
+}
+
+/// 当前正在生效的连接线路
+enum ActiveEndpointKind: Equatable {
+    case local(url: String)
+    case remote(url: String)
+    case none
+
+    var url: String {
+        switch self {
+        case .local(let u), .remote(let u): return u
+        case .none: return ""
+        }
+    }
+
+    var badgeText: String {
+        switch self {
+        case .local: return "局域网直连"
+        case .remote: return "公网域名"
+        case .none: return "未连接"
+        }
+    }
+
+    var isLocal: Bool {
+        if case .local = self { return true }
+        return false
+    }
+}
+
+/// 服务器连接配置（同时支持局域网 IP 与外网域名，共用同一套登录令牌）
 struct ServerConfig: Codable, Equatable {
-    var baseURL: String
+    var localURL: String
+    var remoteURL: String
+    var routeMode: ConnectionRouteMode
     var username: String
 
-    /// 规范化后的基础 URL（自动补全协议并去除末尾斜杠）
-    var normalizedBaseURL: String {
-        var trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    init(
+        localURL: String = "",
+        remoteURL: String = "",
+        routeMode: ConnectionRouteMode = .auto,
+        username: String = ""
+    ) {
+        self.localURL = localURL
+        self.remoteURL = remoteURL
+        self.routeMode = routeMode
+        self.username = username
+    }
+
+    var normalizedLocalURL: String {
+        Self.normalizeURL(localURL, defaultScheme: "http")
+    }
+
+    var normalizedRemoteURL: String {
+        Self.normalizeURL(remoteURL, defaultScheme: "https")
+    }
+
+    var hasAnyURL: Bool {
+        !normalizedLocalURL.isEmpty || !normalizedRemoteURL.isEmpty
+    }
+
+    /// 规范化基础 URL（自动补全协议并去除末尾斜杠）
+    static func normalizeURL(_ raw: String, defaultScheme: String = "http") -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
         if !trimmed.hasPrefix("http://") && !trimmed.hasPrefix("https://") {
-            trimmed = "http://" + trimmed
+            trimmed = "\(defaultScheme)://" + trimmed
         }
         while trimmed.hasSuffix("/") {
             trimmed.removeLast()
@@ -59,7 +130,7 @@ struct SwingUser: Codable, Identifiable, Equatable {
     }
 }
 
-/// GET /auth/users 返回的用户列表（可选用于在登录页快速选账号）
+/// GET /auth/users 返回的用户列表
 struct UsersListResponse: Decodable {
     let users: [SwingUser]
 

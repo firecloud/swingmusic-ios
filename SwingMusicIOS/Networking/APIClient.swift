@@ -72,6 +72,13 @@ final class APIClient {
         }
     }
 
+    /// 动态切换当前生效的服务器地址（内外网自动切换时调用，不清除登录 Token）
+    func updateBaseURL(_ newBaseURL: String) {
+        lock.synchronized {
+            _baseURL = newBaseURL
+        }
+    }
+
     func updateTokens(accessToken: String, refreshToken: String) {
         lock.synchronized {
             _accessToken = accessToken
@@ -191,6 +198,20 @@ final class APIClient {
         do {
             (data, response) = try await session.data(for: req)
         } catch {
+            // 网络不可达或超时时，若开启了双地址自动切换，尝试无缝切换另一条线路并重试一次
+            if allowRetry {
+                let switched = await EndpointRouter.shared.failoverIfPossible()
+                if switched {
+                    return try await requestData(
+                        path: path,
+                        method: method,
+                        queryItems: queryItems,
+                        jsonBody: jsonBody,
+                        requiresAuth: requiresAuth,
+                        allowRetry: false
+                    )
+                }
+            }
             throw APIError.networkError(error)
         }
 

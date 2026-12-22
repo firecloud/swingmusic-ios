@@ -3,6 +3,7 @@
 *.xcworkspace/
 DerivedData/
 build/
+dist/
 Payload/
 *.ipa
 *.dSYM
