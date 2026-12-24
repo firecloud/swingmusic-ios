@@ -1,6 +1,6 @@
 import Foundation
 
-/// 离线下载与边听边存缓存管理器
+/// 离线下载与边听边存缓存管理器（线程安全加固版）
 /// - Documents/OfflineTracks: 永久离线下载曲目及元数据索引（断网可直接浏览与播放）
 /// - Caches/AudioCache: 自动边听边存的音频缓存（支持容量上限与 LRU 淘汰）
 /// - Caches/LyricsCache: 歌词本地缓存
@@ -37,6 +37,10 @@ final class AudioCacheManager: ObservableObject {
 
     private let session: URLSession
     private var activeDownloads: [String: Task<Void, Never>] = [:]
+    /// 并发去重表：同一首歌同时只允许一个边听边存下载任务，杜绝多任务互相删除/覆盖目标文件
+    private var inFlightStreamCaches: [String: Task<URL, Error>] = [:]
+    /// 线程安全的离线文件名映射（trackhash -> localFileName），供后台线程安全读取，避免跨线程访问 @Published 数组崩溃
+    private var offlineFileMap: [String: String] = [:]
     private let lock = NSLock()
 
     private init() {
@@ -75,19 +79,23 @@ final class AudioCacheManager: ObservableObject {
         refreshStats()
     }
 
-    // MARK: - 路径查找与状态查询
+    // MARK: - 路径查找与状态查询（线程安全）
 
-    /// 优先查找永久离线文件，其次查找边听边存缓存文件
+    /// 优先查找永久离线文件，其次查找边听边存缓存文件（可安全在任意线程调用）
     func localPlayableURL(for track: Track) -> URL? {
-        if let record = offlineRecord(for: track.trackhash) {
-            let fileURL = offlineDir.appendingPathComponent(record.localFileName)
+        lock.lock()
+        let offlineName = offlineFileMap[track.trackhash]
+        lock.unlock()
+
+        if let name = offlineName {
+            let fileURL = offlineDir.appendingPathComponent(name)
             if fm.fileExists(atPath: fileURL.path) {
                 return fileURL
             }
         }
+
         let cached = streamCacheURL(for: track)
         if fm.fileExists(atPath: cached.path) {
-            // 更新修改时间用于 LRU
             try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: cached.path)
             return cached
         }
@@ -95,7 +103,10 @@ final class AudioCacheManager: ObservableObject {
     }
 
     func isDownloaded(trackhash: String) -> Bool {
-        offlineRecord(for: trackhash) != nil
+        lock.lock()
+        let exists = offlineFileMap[trackhash] != nil
+        lock.unlock()
+        return exists
     }
 
     func isCachedInStream(track: Track) -> Bool {
@@ -118,30 +129,9 @@ final class AudioCacheManager: ObservableObject {
         return downloadStates[trackhash] ?? .idle
     }
 
-    // MARK: - 边听边存：写入缓存 & 流式下载到缓存
+    // MARK: - 边听边存：流式下载到缓存（带同曲目并发去重）
 
-    /// 将完整临时音频文件原子性保存到边听边存目录
-    func commitStreamCacheFile(from tempURL: URL, for track: Track) {
-        guard cacheWhileStreaming else {
-            try? fm.removeItem(at: tempURL)
-            return
-        }
-        let dest = streamCacheURL(for: track)
-        do {
-            if fm.fileExists(atPath: dest.path) {
-                try fm.removeItem(at: dest)
-            }
-            try fm.moveItem(at: tempURL, to: dest)
-            Task {
-                await enforceStreamCacheLimit()
-                refreshStats()
-            }
-        } catch {
-            try? fm.removeItem(at: tempURL)
-        }
-    }
-
-    /// 直接下载曲目到边听边存目录（主要用于 OGG/Opus 等 SFBAudioEngine 非原生格式或下一首预缓存）
+    /// 下载曲目到边听边存目录；若同一首曲目已在下载中则直接复用同一个 Task
     func fetchIntoStreamCache(
         track: Track,
         progress: ((Double) -> Void)? = nil
@@ -151,22 +141,60 @@ final class AudioCacheManager: ObservableObject {
             return local
         }
 
-        guard let remoteURL = APIClient.shared.audioStreamURL(for: track) else {
-            throw APIError.invalidURL
+        let key = track.trackhash
+        lock.lock()
+        if let existing = inFlightStreamCaches[key] {
+            lock.unlock()
+            let url = try await existing.value
+            progress?(1.0)
+            return url
         }
 
-        let tempFile = try await downloadAudioWithAuth(from: remoteURL, progress: progress)
-        let dest = streamCacheURL(for: track)
-        if fm.fileExists(atPath: dest.path) {
-            try? fm.removeItem(at: dest)
-        }
-        try fm.moveItem(at: tempFile, to: dest)
+        let task = Task<URL, Error> { [weak self] in
+            guard let self = self else { throw CancellationError() }
+            defer {
+                self.lock.lock()
+                self.inFlightStreamCaches.removeValue(forKey: key)
+                self.lock.unlock()
+            }
 
-        Task {
-            await enforceStreamCacheLimit()
-            refreshStats()
+            if let local = self.localPlayableURL(for: track) {
+                progress?(1.0)
+                return local
+            }
+
+            guard let remoteURL = APIClient.shared.audioStreamURL(for: track) else {
+                throw APIError.invalidURL
+            }
+
+            let tempFile = try await self.downloadAudioWithAuth(from: remoteURL, progress: progress)
+            let dest = self.streamCacheURL(for: track)
+
+            do {
+                if self.fm.fileExists(atPath: dest.path) {
+                    _ = try self.fm.replaceItemAt(dest, withItemAt: tempFile)
+                } else {
+                    try self.fm.moveItem(at: tempFile, to: dest)
+                }
+            } catch {
+                try? self.fm.removeItem(at: tempFile)
+                if self.fm.fileExists(atPath: dest.path) {
+                    return dest
+                }
+                throw error
+            }
+
+            Task {
+                await self.enforceStreamCacheLimit()
+                self.refreshStats()
+            }
+            return dest
         }
-        return dest
+
+        inFlightStreamCaches[key] = task
+        lock.unlock()
+
+        return try await task.value
     }
 
     /// 静默预缓存下一首（避免重复下载与主线程阻塞）
@@ -195,7 +223,6 @@ final class AudioCacheManager: ObservableObject {
                 let fileName = "\(track.trackhash).\(track.fileExtension)"
                 let destURL = self.offlineDir.appendingPathComponent(fileName)
 
-                // 如果边听边存里已经缓存过，直接拷贝到离线目录，省流量且秒完成
                 let cachedURL = self.streamCacheURL(for: track)
                 if self.fm.fileExists(atPath: cachedURL.path) {
                     if self.fm.fileExists(atPath: destURL.path) {
@@ -212,12 +239,12 @@ final class AudioCacheManager: ObservableObject {
                         }
                     }
                     if self.fm.fileExists(atPath: destURL.path) {
-                        try? self.fm.removeItem(at: destURL)
+                        _ = try self.fm.replaceItemAt(destURL, withItemAt: tempURL)
+                    } else {
+                        try self.fm.moveItem(at: tempURL, to: destURL)
                     }
-                    try self.fm.moveItem(at: tempURL, to: destURL)
                 }
 
-                // 同步保存离线封面与歌词，保证断网也能完整展示
                 await ImageCacheManager.shared.saveOfflineArtwork(for: track)
                 if let lyrics = try? await APIClient.shared.fetchLyrics(trackhash: track.trackhash, filepath: track.filepath) {
                     self.saveLyricsCache(lyrics, for: track.trackhash)
@@ -230,6 +257,10 @@ final class AudioCacheManager: ObservableObject {
                     fileSize: fileSize,
                     downloadedAt: Date()
                 )
+
+                self.lock.lock()
+                self.offlineFileMap[track.trackhash] = fileName
+                self.lock.unlock()
 
                 await MainActor.run {
                     self.offlineRecords.removeAll { $0.track.trackhash == track.trackhash }
@@ -264,10 +295,11 @@ final class AudioCacheManager: ObservableObject {
         lock.lock()
         activeDownloads[trackhash]?.cancel()
         activeDownloads.removeValue(forKey: trackhash)
+        let fileName = offlineFileMap.removeValue(forKey: trackhash)
         lock.unlock()
 
-        if let record = offlineRecord(for: trackhash) {
-            let fileURL = offlineDir.appendingPathComponent(record.localFileName)
+        if let name = fileName {
+            let fileURL = offlineDir.appendingPathComponent(name)
             try? fm.removeItem(at: fileURL)
         }
 
@@ -280,10 +312,16 @@ final class AudioCacheManager: ObservableObject {
     }
 
     func removeAllOfflineTracks() {
-        for record in offlineRecords {
-            let fileURL = offlineDir.appendingPathComponent(record.localFileName)
+        lock.lock()
+        let fileNames = Array(offlineFileMap.values)
+        offlineFileMap.removeAll()
+        lock.unlock()
+
+        for name in fileNames {
+            let fileURL = offlineDir.appendingPathComponent(name)
             try? fm.removeItem(at: fileURL)
         }
+
         DispatchQueue.main.async {
             self.offlineRecords.removeAll()
             self.downloadStates.removeAll()
@@ -418,7 +456,11 @@ final class AudioCacheManager: ObservableObject {
             offlineRecords = []
             return
         }
-        offlineRecords = records.filter { fm.fileExists(atPath: offlineDir.appendingPathComponent($0.localFileName).path) }
+        let valid = records.filter { fm.fileExists(atPath: offlineDir.appendingPathComponent($0.localFileName).path) }
+        offlineRecords = valid
+        lock.lock()
+        offlineFileMap = Dictionary(uniqueKeysWithValues: valid.map { ($0.track.trackhash, $0.localFileName) })
+        lock.unlock()
     }
 
     private func saveOfflineIndex() {
@@ -453,7 +495,6 @@ final class AudioCacheManager: ObservableObject {
         var total = entries.reduce(Int64(0)) { $0 + $1.size }
         guard total > limitBytes else { return }
 
-        // 按最近修改时间升序删除最久未听的缓存
         entries.sort { $0.modified < $1.modified }
         for entry in entries where total > limitBytes {
             try? fm.removeItem(at: entry.url)
@@ -474,12 +515,24 @@ final class AudioCacheManager: ObservableObject {
             streamBytes += Int64(size)
         }
 
-        let offlineBytes = offlineRecords.reduce(Int64(0)) { $0 + $1.fileSize }
+        let offlineFiles = (try? fm.contentsOfDirectory(
+            at: offlineDir,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: .skipsHiddenFiles
+        )) ?? []
+        var offlineBytes: Int64 = 0
+        var offlineCount = 0
+        for url in offlineFiles where url.lastPathComponent != "index.json" {
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            offlineBytes += Int64(size)
+            offlineCount += 1
+        }
+
         let stats = CacheStats(
             streamCacheBytes: streamBytes,
             streamCacheCount: streamFiles.count,
             offlineBytes: offlineBytes,
-            offlineCount: offlineRecords.count
+            offlineCount: offlineCount
         )
 
         DispatchQueue.main.async {

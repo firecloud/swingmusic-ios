@@ -2,17 +2,19 @@ import Foundation
 import AVFAudio
 import SFBAudioEngine
 
-/// SFBAudioEngine 播放器封装
+/// SFBAudioEngine 播放器封装（线程安全 + 代际号隔离加固版）
 /// 负责原生解码播放 OGG Vorbis / OGG Opus / FLAC / Monkey's Audio (APE) / WavPack / Musepack / TTA / Speex 等格式
 final class SFBAudioEngineAdapter: NSObject, AudioPlayer.Delegate {
     private let player = AudioPlayer()
+    private let stateLock = NSLock()
+
+    /// 每次 play/stop 递增的代际号，彻底隔离 SFBAudioPlayer 后台事件线程的迟到回调，杜绝切歌时误触 onEndOfAudio
+    private var generation: Int = 0
+    private var isStoppedIntentionally: Bool = true
 
     var onStateChanged: ((AudioPlayer.PlaybackState) -> Void)?
     var onEndOfAudio: (() -> Void)?
     var onError: ((Error) -> Void)?
-
-    /// 用于忽略主动切歌 / stop 触发的结束事件
-    private var suppressEndEvent = false
 
     override init() {
         super.init()
@@ -32,15 +34,20 @@ final class SFBAudioEngineAdapter: NSObject, AudioPlayer.Delegate {
         player.totalTime ?? 0
     }
 
-    /// 播放本地音频文件（支持 OGG / Opus / FLAC / APE / WV / MP3 / M4A 等全部格式）
+    /// 播放本地音频文件（直接通过 player.play(_:) 切换，避免 stop() 后异步竞态）
     func play(fileURL: URL) throws {
-        suppressEndEvent = true
-        player.stop()
-        suppressEndEvent = false
+        stateLock.lock()
+        generation &+= 1
+        isStoppedIntentionally = false
+        stateLock.unlock()
+
         try player.play(fileURL)
     }
 
     func resume() throws {
+        stateLock.lock()
+        isStoppedIntentionally = false
+        stateLock.unlock()
         try player.play()
     }
 
@@ -49,9 +56,14 @@ final class SFBAudioEngineAdapter: NSObject, AudioPlayer.Delegate {
     }
 
     func stop() {
-        suppressEndEvent = true
-        player.stop()
-        suppressEndEvent = false
+        stateLock.lock()
+        generation &+= 1
+        isStoppedIntentionally = true
+        stateLock.unlock()
+
+        if !player.isStopped {
+            player.stop()
+        }
     }
 
     func seek(to seconds: TimeInterval) {
@@ -62,27 +74,71 @@ final class SFBAudioEngineAdapter: NSObject, AudioPlayer.Delegate {
     // MARK: - AudioPlayer.Delegate
 
     func audioPlayer(_ audioPlayer: AudioPlayer, playbackStateChanged playbackState: AudioPlayer.PlaybackState) {
+        stateLock.lock()
+        let capturedGen = generation
+        stateLock.unlock()
+
         DispatchQueue.main.async { [weak self] in
-            self?.onStateChanged?(playbackState)
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let valid = (self.generation == capturedGen)
+            self.stateLock.unlock()
+            guard valid else { return }
+            self.onStateChanged?(playbackState)
         }
     }
 
     func audioPlayerEndOfAudio(_ audioPlayer: AudioPlayer) {
-        guard !suppressEndEvent else { return }
+        stateLock.lock()
+        let capturedGen = generation
+        let stopped = isStoppedIntentionally
+        stateLock.unlock()
+
+        guard !stopped else { return }
+
         DispatchQueue.main.async { [weak self] in
-            self?.onEndOfAudio?()
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let valid = (self.generation == capturedGen && !self.isStoppedIntentionally)
+            self.stateLock.unlock()
+            guard valid else { return }
+            self.onEndOfAudio?()
         }
     }
 
     func audioPlayer(_ audioPlayer: AudioPlayer, encounteredError error: Error) {
+        stateLock.lock()
+        let capturedGen = generation
+        let stopped = isStoppedIntentionally
+        stateLock.unlock()
+
+        guard !stopped else { return }
+
         DispatchQueue.main.async { [weak self] in
-            self?.onError?(error)
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let valid = (self.generation == capturedGen && !self.isStoppedIntentionally)
+            self.stateLock.unlock()
+            guard valid else { return }
+            self.onError?(error)
         }
     }
 
     func audioPlayer(_ audioPlayer: AudioPlayer, decodingAborted decoder: PCMDecoding, error: Error, framesRendered: AVAudioFramePosition) {
+        stateLock.lock()
+        let capturedGen = generation
+        let stopped = isStoppedIntentionally
+        stateLock.unlock()
+
+        guard !stopped else { return }
+
         DispatchQueue.main.async { [weak self] in
-            self?.onError?(error)
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let valid = (self.generation == capturedGen && !self.isStoppedIntentionally)
+            self.stateLock.unlock()
+            guard valid else { return }
+            self.onError?(error)
         }
     }
 

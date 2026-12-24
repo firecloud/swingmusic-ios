@@ -54,3 +54,12 @@
 - 更新 [ImageLoader.swift](file:///h:/swingmusic/SwingMusicIOS/Networking/ImageLoader.swift)：封面缓存键剥离 Host 仅保留路径与参数，实现内外网共享同一份本地封面缓存。
 - 更新 [LoginView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Auth/LoginView.swift)、[SettingsView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Settings/SettingsView.swift) 与 [SwingMusicIOSApp.swift](file:///h:/swingmusic/SwingMusicIOS/App/SwingMusicIOSApp.swift)：新增双地址输入与随时编辑界面、当前线路实时状态徽章、一键重新探测以及 App 回到前台自动复测。
 - 更新 [project.yml](file:///h:/swingmusic/project.yml)：版本号升级至 `1.1.0` (build 2)。
+- 已通过 GitHub Actions Run `51111133441`（commit `2056322`）编译打包并发布 Release `v1.1.0`，本地同步保存 [SwingMusic-1.1.0-iOS15-TrollStore.ipa](file:///h:/swingmusic/dist/SwingMusic-1.1.0-iOS15-TrollStore.ipa)（3.20 MB）。
+
+## 2026-12-24 — 深度修复切歌闪退问题（v1.1.1）
+- 重构 [CachingResourceLoader.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/CachingResourceLoader.swift)：升级为真正流式 `URLSessionDataDelegate`（逐块 `respond(with:)` 喂给 `AVPlayer`，避免整首无损 FLAC 载入内存导致 OOM），并在 `cancelAll()` 中同步结束全部挂起 `AVAssetResourceLoadingRequest` 及 `invalidateAndCancel()` 释放 `URLSession`。
+- 加固 [PlaybackManager.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/PlaybackManager.swift)：复用单个 `AVPlayer` 实例（`replaceCurrentItem`），切歌按严格顺序清理旧观察者/Asset/ResourceLoader；懒加载 `SFBAudioEngineAdapter` 避免普通格式切歌误触 C++ 引擎；引入 `currentLoadID` 代际号屏蔽旧歌迟到异步回调；校验 `MPMediaItemArtwork` 非零尺寸。
+- 加固 [SFBAudioEngineAdapter.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/SFBAudioEngineAdapter.swift)：使用加锁 `generation` 代际号替代 `suppressEndEvent` 布尔值，杜绝 `stop()` 后异步回调误触发 `onEndOfAudio` 连环切歌。
+- 加固 [AudioCacheManager.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/AudioCacheManager.swift)：为离线路径索引增加加锁字典 `offlineFileMap` 消除跨线程读 `@Published` 数组崩溃；增加 `inFlightStreamCaches` 同曲并发下载去重，杜绝预缓存与流式播放并发覆盖同一文件。
+- 加固 [FullPlayerView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Player/FullPlayerView.swift)：对 `Slider` 进度值进行 `0...safeDuration` 严格裁剪，切歌时自动重置拖拽状态。
+- 升级 [project.yml](file:///h:/swingmusic/project.yml) 版本号至 `1.1.1` (build 3)。

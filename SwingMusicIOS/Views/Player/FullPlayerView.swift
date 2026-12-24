@@ -116,15 +116,20 @@ struct FullPlayerView: View {
 
                         // 进度条
                         VStack(spacing: 4) {
+                            let safeDuration = max(playback.duration.isFinite ? playback.duration : 1, 1)
+                            let safeCurrent = min(max(playback.currentTime.isFinite ? playback.currentTime : 0, 0), safeDuration)
                             Slider(
                                 value: Binding(
-                                    get: { isDraggingSlider ? dragValue : playback.currentTime },
+                                    get: {
+                                        let raw = isDraggingSlider ? dragValue : safeCurrent
+                                        return min(max(raw.isFinite ? raw : 0, 0), safeDuration)
+                                    },
                                     set: { newValue in
                                         isDraggingSlider = true
-                                        dragValue = newValue
+                                        dragValue = min(max(newValue, 0), safeDuration)
                                     }
                                 ),
-                                in: 0...max(playback.duration, 1),
+                                in: 0...safeDuration,
                                 onEditingChanged: { editing in
                                     if !editing {
                                         playback.seek(to: dragValue)
@@ -135,7 +140,7 @@ struct FullPlayerView: View {
                             .accentColor(.accentColor)
 
                             HStack {
-                                Text(Track.formatTime(isDraggingSlider ? dragValue : playback.currentTime))
+                                Text(Track.formatTime(isDraggingSlider ? dragValue : safeCurrent))
                                     .font(.caption.monospacedDigit())
                                     .foregroundColor(.secondary)
                                 Spacer()
@@ -145,7 +150,7 @@ struct FullPlayerView: View {
                                         .foregroundColor(.accentColor)
                                     Spacer()
                                 }
-                                Text(Track.formatTime(playback.duration))
+                                Text(Track.formatTime(safeDuration))
                                     .font(.caption.monospacedDigit())
                                     .foregroundColor(.secondary)
                             }
@@ -235,6 +240,10 @@ struct FullPlayerView: View {
                             }
                         }
                         .padding(.bottom, 16)
+                    }
+                    .onChange(of: track.id) { _ in
+                        isDraggingSlider = false
+                        dragValue = 0
                     }
                     .sheet(isPresented: $showQueue) {
                         QueueSheetView()

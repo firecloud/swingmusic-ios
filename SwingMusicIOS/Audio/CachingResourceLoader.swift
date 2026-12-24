@@ -2,25 +2,28 @@ import Foundation
 import AVFoundation
 import UniformTypeIdentifiers
 
-/// 基于 AVAssetResourceLoaderDelegate 的流式代理与边听边存组件
-/// 作用：
-/// 1. 为 AVPlayer 的每一次分片 Range 请求自动注入 Swing Music JWT Bearer Token
-/// 2. 精确返回音频 UTI（支持 MP3 / AAC / M4A / WAV / ALAC / FLAC）
-/// 3. 在顺序播放过程中自动将完整音频写入本地临时文件，完成后落盘到 AudioCacheManager 实现真正的“边听边存”
-final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate {
+/// 基于 AVAssetResourceLoaderDelegate + 流式 URLSessionDataDelegate 的零堆积流式代理
+/// 核心特性：
+/// 1. 收到多少字节就实时 respond 给 AVPlayer（不把整首 FLAC 堆在内存里，秒开且绝不 OOM）
+/// 2. 自动为每次 Range 请求注入 Swing Music JWT Bearer Token
+/// 3. 支持同步安全 cancelAll()：立刻结束所有挂起的 loadingRequest 并 invalidateAndCancel URLSession，彻底杜绝切歌闪退
+final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate {
     static let customHTTPScheme = "swingcache-http"
     static let customHTTPSScheme = "swingcache-https"
 
     private let track: Track
     private let originalURL: URL
     private let cacheEnabled: Bool
-    private let session: URLSession
-    private let queue = DispatchQueue(label: "com.swingmusic.resourceloader", qos: .userInitiated)
+    private let stateLock = NSLock()
 
-    /// 活跃的 loadingRequest -> 对应的数据任务
-    private var activeTasks: [AVAssetResourceLoadingRequest: URLSessionDataTask] = [:]
+    private var urlSession: URLSession?
+    private let delegateQueue: OperationQueue
+    private var isCancelled = false
 
-    /// 后台完整下载落盘任务（确保即使拖拽了进度条，也能无损完整缓存整首歌曲）
+    /// URLSessionTask.taskIdentifier -> 对应的 AVAssetResourceLoadingRequest 与 Task
+    private var taskMap: [Int: (task: URLSessionDataTask, request: AVAssetResourceLoadingRequest)] = [:]
+
+    /// 后台完整边听边存任务（走 AudioCacheManager 去重表，不与流式播放互相抢写文件）
     private var fullCacheTask: Task<Void, Never>?
 
     init(track: Track, originalURL: URL, cacheEnabled: Bool) {
@@ -28,11 +31,17 @@ final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         self.originalURL = originalURL
         self.cacheEnabled = cacheEnabled
 
+        let opQueue = OperationQueue()
+        opQueue.name = "com.swingmusic.resourceloader.session"
+        opQueue.maxConcurrentOperationCount = 1
+        self.delegateQueue = opQueue
+
+        super.init()
+
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 300
-        self.session = URLSession(configuration: config)
-        super.init()
+        self.urlSession = URLSession(configuration: config, delegate: self, delegateQueue: opQueue)
 
         if cacheEnabled {
             startBackgroundCacheDownload()
@@ -58,16 +67,30 @@ final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         return components.url
     }
 
+    /// 切歌或释放前同步安全终止所有网络任务、挂起请求和 URLSession（打破 URLSession 对 delegate 的强引用循环）
     func cancelAll() {
         fullCacheTask?.cancel()
         fullCacheTask = nil
-        queue.async { [weak self] in
-            guard let self = self else { return }
-            for (_, task) in self.activeTasks {
-                task.cancel()
+
+        let pendingEntries: [(task: URLSessionDataTask, request: AVAssetResourceLoadingRequest)]
+        let sessionToInvalidate: URLSession?
+
+        stateLock.lock()
+        isCancelled = true
+        pendingEntries = Array(taskMap.values)
+        taskMap.removeAll()
+        sessionToInvalidate = urlSession
+        urlSession = nil
+        stateLock.unlock()
+
+        let cancelError = NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled, userInfo: nil)
+        for entry in pendingEntries {
+            entry.task.cancel()
+            if !entry.request.isFinished && !entry.request.isCancelled {
+                entry.request.finishLoading(with: cancelError)
             }
-            self.activeTasks.removeAll()
         }
+        sessionToInvalidate?.invalidateAndCancel()
     }
 
     // MARK: - 后台完整边听边存任务
@@ -86,28 +109,19 @@ final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         _ resourceLoader: AVAssetResourceLoader,
         shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
     ) -> Bool {
-        queue.async { [weak self] in
-            self?.handleLoadingRequest(loadingRequest)
-        }
-        return true
-    }
+        stateLock.lock()
+        let cancelled = isCancelled
+        let session = urlSession
+        stateLock.unlock()
 
-    func resourceLoader(
-        _ resourceLoader: AVAssetResourceLoader,
-        didCancel loadingRequest: AVAssetResourceLoadingRequest
-    ) {
-        queue.async { [weak self] in
-            if let task = self?.activeTasks.removeValue(forKey: loadingRequest) {
-                task.cancel()
-            }
+        guard !cancelled, let session = session else {
+            return false
         }
-    }
 
-    private func handleLoadingRequest(_ loadingRequest: AVAssetResourceLoadingRequest) {
-        // 如果后台已经缓存完毕，直接从本地文件响应分片请求，零网络延迟
+        // 如果后台已经完整缓存完毕，直接从本地文件响应分片请求
         if let localURL = AudioCacheManager.shared.localPlayableURL(for: track) {
             fulfillFromLocalFile(localURL, loadingRequest: loadingRequest)
-            return
+            return true
         }
 
         var request = URLRequest(url: originalURL)
@@ -119,54 +133,125 @@ final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         }
 
         if let dataRequest = loadingRequest.dataRequest {
-            let start = dataRequest.requestedOffset
+            let start = max(0, dataRequest.requestedOffset)
             if dataRequest.requestsAllDataToEndOfResource {
                 request.setValue("bytes=\(start)-", forHTTPHeaderField: "Range")
             } else {
-                let end = start + Int64(dataRequest.requestedLength) - 1
+                let end = start + Int64(max(1, dataRequest.requestedLength)) - 1
                 request.setValue("bytes=\(start)-\(max(start, end))", forHTTPHeaderField: "Range")
             }
         }
 
-        let task = session.dataTask(with: request) { [weak self] data, response, error in
-            guard let self = self else { return }
-            self.queue.async {
-                self.activeTasks.removeValue(forKey: loadingRequest)
+        let task = session.dataTask(with: request)
+        stateLock.lock()
+        if isCancelled {
+            stateLock.unlock()
+            task.cancel()
+            return false
+        }
+        taskMap[task.taskIdentifier] = (task: task, request: loadingRequest)
+        stateLock.unlock()
 
-                if let error = error {
-                    if (error as NSError).code != NSURLErrorCancelled {
-                        loadingRequest.finishLoading(with: error)
-                    }
-                    return
-                }
+        task.resume()
+        return true
+    }
 
-                guard let http = response as? HTTPURLResponse else {
-                    loadingRequest.finishLoading(with: APIError.serverError(statusCode: 0, message: "无效音频响应"))
-                    return
-                }
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        didCancel loadingRequest: AVAssetResourceLoadingRequest
+    ) {
+        var taskToCancel: URLSessionDataTask?
 
-                guard (200...299).contains(http.statusCode) else {
-                    loadingRequest.finishLoading(with: APIError.serverError(statusCode: http.statusCode, message: "音频流加载失败"))
-                    return
-                }
+        stateLock.lock()
+        if let matchKey = taskMap.first(where: { $0.value.request === loadingRequest })?.key {
+            taskToCancel = taskMap.removeValue(forKey: matchKey)?.task
+        }
+        stateLock.unlock()
 
-                if let contentInfo = loadingRequest.contentInformationRequest {
-                    contentInfo.contentType = self.resolvedUTI(from: http.mimeType)
-                    contentInfo.isByteRangeAccessSupported = true
-                    contentInfo.contentLength = self.parseTotalContentLength(from: http, dataCount: data?.count ?? 0)
-                }
+        taskToCancel?.cancel()
+    }
 
-                if let data = data, let dataRequest = loadingRequest.dataRequest {
-                    dataRequest.respond(with: data)
-                }
+    // MARK: - URLSessionDataDelegate（真正流式分块喂给 AVPlayer，低内存秒开）
 
-                loadingRequest.finishLoading()
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        stateLock.lock()
+        let entry = taskMap[dataTask.taskIdentifier]
+        let cancelled = isCancelled
+        stateLock.unlock()
+
+        guard !cancelled, let loadingRequest = entry?.request, !loadingRequest.isCancelled, !loadingRequest.isFinished else {
+            completionHandler(.cancel)
+            return
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            finishLoading(taskID: dataTask.taskIdentifier, with: APIError.serverError(statusCode: 0, message: "无效音频响应"))
+            completionHandler(.cancel)
+            return
+        }
+
+        guard (200...299).contains(http.statusCode) else {
+            finishLoading(taskID: dataTask.taskIdentifier, with: APIError.serverError(statusCode: http.statusCode, message: "音频流加载失败 (\(http.statusCode))"))
+            completionHandler(.cancel)
+            return
+        }
+
+        if let contentInfo = loadingRequest.contentInformationRequest {
+            contentInfo.contentType = resolvedUTI(from: http.mimeType)
+            contentInfo.isByteRangeAccessSupported = true
+            let totalLen = parseTotalContentLength(from: http)
+            if totalLen > 0 {
+                contentInfo.contentLength = totalLen
             }
         }
 
-        activeTasks[loadingRequest] = task
-        task.resume()
+        completionHandler(.allow)
     }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        stateLock.lock()
+        let entry = taskMap[dataTask.taskIdentifier]
+        let cancelled = isCancelled
+        stateLock.unlock()
+
+        guard !cancelled, let loadingRequest = entry?.request, !loadingRequest.isCancelled, !loadingRequest.isFinished else {
+            dataTask.cancel()
+            return
+        }
+
+        if let dataRequest = loadingRequest.dataRequest {
+            dataRequest.respond(with: data)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        finishLoading(taskID: task.taskIdentifier, with: error)
+    }
+
+    private func finishLoading(taskID: Int, with error: Error?) {
+        stateLock.lock()
+        let entry = taskMap.removeValue(forKey: taskID)
+        stateLock.unlock()
+
+        guard let loadingRequest = entry?.request, !loadingRequest.isFinished, !loadingRequest.isCancelled else {
+            return
+        }
+
+        if let error = error {
+            if (error as NSError).code != NSURLErrorCancelled {
+                loadingRequest.finishLoading(with: error)
+            }
+        } else {
+            loadingRequest.finishLoading()
+        }
+    }
+
+    // MARK: - 本地缓存分片响应
 
     private func fulfillFromLocalFile(_ localURL: URL, loadingRequest: AVAssetResourceLoadingRequest) {
         do {
@@ -185,25 +270,38 @@ final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
 
                 let offset = max(0, dataRequest.requestedOffset)
                 try handle.seek(toOffset: UInt64(offset))
-                let lengthToRead: Int
+                var remaining: Int64
                 if dataRequest.requestsAllDataToEndOfResource {
-                    lengthToRead = Int(max(0, fileSize - offset))
+                    remaining = max(0, fileSize - offset)
                 } else {
-                    lengthToRead = min(dataRequest.requestedLength, Int(max(0, fileSize - offset)))
+                    remaining = min(Int64(dataRequest.requestedLength), max(0, fileSize - offset))
                 }
-                if lengthToRead > 0, let chunk = try handle.read(upToCount: lengthToRead) {
+
+                // 分块读取响应，避免大 FLAC 一次全部载入内存
+                let chunkSize = 256 * 1024
+                while remaining > 0 {
+                    if loadingRequest.isCancelled { return }
+                    let toRead = Int(min(Int64(chunkSize), remaining))
+                    guard let chunk = try handle.read(upToCount: toRead), !chunk.isEmpty else {
+                        break
+                    }
                     dataRequest.respond(with: chunk)
+                    remaining -= Int64(chunk.count)
                 }
             }
 
-            loadingRequest.finishLoading()
+            if !loadingRequest.isCancelled && !loadingRequest.isFinished {
+                loadingRequest.finishLoading()
+            }
         } catch {
-            loadingRequest.finishLoading(with: error)
+            if !loadingRequest.isCancelled && !loadingRequest.isFinished {
+                loadingRequest.finishLoading(with: error)
+            }
         }
     }
 
     /// 解析 HTTP Content-Range 中的总文件长度（格式：bytes 0-1/1234567）
-    private func parseTotalContentLength(from response: HTTPURLResponse, dataCount: Int) -> Int64 {
+    private func parseTotalContentLength(from response: HTTPURLResponse) -> Int64 {
         if let contentRange = response.value(forHTTPHeaderField: "Content-Range"),
            let slashIndex = contentRange.lastIndex(of: "/") {
             let totalStr = String(contentRange[contentRange.index(after: slashIndex)...])
@@ -214,7 +312,7 @@ final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         if response.expectedContentLength > 0 {
             return response.expectedContentLength
         }
-        return Int64(dataCount)
+        return 0
     }
 
     /// 将 MIME Type / 扩展名转换为 iOS 15 AVPlayer 识别的 UTI

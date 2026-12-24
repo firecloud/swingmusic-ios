@@ -22,16 +22,16 @@ enum RepeatMode: Int, CaseIterable {
     }
 }
 
-/// 当前正在使用的播放引擎标识（便于在播放器界面清晰展示）
+/// 当前正在使用的播放引擎标识
 enum ActiveEngineKind: String {
     case avPlayer = "AVPlayer"
     case sfbAudioEngine = "SFBAudioEngine"
 }
 
-/// 全局双引擎播放控制器
-/// - 苹果原生流式格式（MP3/AAC/M4A/WAV/ALAC/FLAC）：走 AVPlayer + CachingResourceLoader（边听边存）
-/// - 非原生格式（OGG/Opus/APE/WV/MPC/TTA/SPX 等，或 AVPlayer 兜底）：走 SFBAudioEngine 本地全格式高精度解码
-/// - 完整支持后台播放、锁屏封面与进度控制、线控/蓝牙耳机、同步歌词、播放记录上报
+/// 全局双引擎播放控制器（高稳定防闪退版）
+/// - 复用单个 AVPlayer 实例（replaceCurrentItem），切歌前先断开旧 AVPlayerItem/AVURLAsset 再释放 ResourceLoader
+/// - 懒加载 SFBAudioEngineAdapter，仅播放 OGG/Opus/APE/WV 等格式或 AVPlayer 兜底时才启用
+/// - 引入 trackLoadID 代际号严格隔离切歌后的所有异步回调，彻底消除切歌竞态崩溃
 @MainActor
 final class PlaybackManager: ObservableObject {
     static let shared = PlaybackManager()
@@ -44,7 +44,7 @@ final class PlaybackManager: ObservableObject {
     @Published private(set) var isBuffering: Bool = false
     @Published private(set) var bufferingProgress: Double = 0
     @Published private(set) var currentTime: Double = 0
-    @Published private(set) var duration: Double = 0
+    @Published private(set) var duration: Double = 1
     @Published var repeatMode: RepeatMode = .off
     @Published var isShuffleEnabled: Bool = false
     @Published private(set) var activeEngine: ActiveEngineKind = .avPlayer
@@ -68,17 +68,28 @@ final class PlaybackManager: ObservableObject {
 
     // MARK: - 内部引擎对象
 
-    private var avPlayer: AVPlayer?
+    /// 复用同一个 AVPlayer 实例，彻底规避切歌时频繁销毁 AVPlayer 导致的 TimeObserver/KVO 崩溃
+    private let avPlayer: AVPlayer = {
+        let p = AVPlayer()
+        p.automaticallyWaitsToMinimizeStalling = true
+        return p
+    }()
     private var avPlayerTimeObserver: Any?
     private var avItemEndObserver: NSObjectProtocol?
     private var avItemStatusObservation: NSKeyValueObservation?
+    private var currentAsset: AVURLAsset?
     private var resourceLoaderDelegate: CachingResourceLoaderDelegate?
+    private let resourceLoaderCallbackQueue = DispatchQueue(label: "com.swingmusic.avloader.callback")
 
-    private let sfbAdapter = SFBAudioEngineAdapter()
+    /// 懒加载 SFBAudioEngine，普通 MP3/M4A/FLAC 播放时不触碰其 C++ 线程与 AVAudioEngine
+    private var sfbAdapter: SFBAudioEngineAdapter?
     private var sfbProgressTimer: Timer?
 
+    /// 每次切歌生成唯一 ID，过滤一切来自上一首歌的迟到异步回调
+    private var currentLoadID = UUID()
     private var currentLoadTask: Task<Void, Never>?
-    private var playSessionStartDate: Date?
+    private var artworkLyricsTask: Task<Void, Never>?
+
     private var playSourceTag: String = "tr:ios"
     private var hasReportedScrobbleForCurrent = false
     private var currentArtworkImage: UIImage?
@@ -86,11 +97,35 @@ final class PlaybackManager: ObservableObject {
     private init() {
         configureAudioSession()
         configureRemoteCommands()
-        bindSFBAdapter()
+        installAVPlayerPeriodicObserver()
         observeAudioSessionNotifications()
     }
 
-    // MARK: - 音频会话与系统锁屏控制配置
+    private func getOrCreateSFBAdapter() -> SFBAudioEngineAdapter {
+        if let existing = sfbAdapter {
+            return existing
+        }
+        let adapter = SFBAudioEngineAdapter()
+        adapter.onStateChanged = { [weak self] state in
+            guard let self = self, self.activeEngine == .sfbAudioEngine else { return }
+            self.isPlaying = (state == .playing)
+            self.updateNowPlayingPlaybackState()
+        }
+        adapter.onEndOfAudio = { [weak self] in
+            guard let self = self, self.activeEngine == .sfbAudioEngine else { return }
+            self.handleTrackDidFinish()
+        }
+        adapter.onError = { [weak self] error in
+            guard let self = self, self.activeEngine == .sfbAudioEngine else { return }
+            self.isBuffering = false
+            self.isPlaying = false
+            self.playbackError = "SFBAudioEngine 解码失败：\(error.localizedDescription)"
+        }
+        sfbAdapter = adapter
+        return adapter
+    }
+
+    // MARK: - 音频会话、持久时间观察器与锁屏控制
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
@@ -99,6 +134,34 @@ final class PlaybackManager: ObservableObject {
             try session.setActive(true)
         } catch {
             print("[AudioSession] 配置失败: \(error)")
+        }
+    }
+
+    private func installAVPlayerPeriodicObserver() {
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        avPlayerTimeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self = self,
+                      self.activeEngine == .avPlayer,
+                      let item = self.avPlayer.currentItem else { return }
+
+                let sec = time.seconds
+                if sec.isFinite && sec >= 0 {
+                    self.currentTime = sec
+                    self.updateCurrentLyricIndex()
+                }
+                let dur = item.duration.seconds
+                if dur.isFinite && dur > 0 {
+                    self.duration = dur
+                }
+                let playingNow = self.avPlayer.rate > 0
+                if self.isPlaying != playingNow {
+                    self.isPlaying = playingNow
+                }
+                if playingNow && self.isBuffering {
+                    self.isBuffering = false
+                }
+            }
         }
     }
 
@@ -130,7 +193,6 @@ final class PlaybackManager: ObservableObject {
             }
         }
 
-        // 拔出耳机或蓝牙断开时自动暂停
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(),
@@ -190,29 +252,8 @@ final class PlaybackManager: ObservableObject {
         }
     }
 
-    private func bindSFBAdapter() {
-        sfbAdapter.onStateChanged = { [weak self] state in
-            guard let self = self, self.activeEngine == .sfbAudioEngine else { return }
-            self.isPlaying = (state == .playing)
-            self.updateNowPlayingPlaybackState()
-        }
-
-        sfbAdapter.onEndOfAudio = { [weak self] in
-            guard let self = self, self.activeEngine == .sfbAudioEngine else { return }
-            self.handleTrackDidFinish()
-        }
-
-        sfbAdapter.onError = { [weak self] error in
-            guard let self = self, self.activeEngine == .sfbAudioEngine else { return }
-            self.isBuffering = false
-            self.isPlaying = false
-            self.playbackError = "SFBAudioEngine 解码失败：\(error.localizedDescription)"
-        }
-    }
-
     // MARK: - 公开队列与播放操作
 
-    /// 播放指定曲目列表并从 startIndex 开始
     func playTracks(_ tracks: [Track], startingAt index: Int = 0, source: String = "tr:ios") {
         guard !tracks.isEmpty else { return }
         reportPendingScrobbleIfNeeded()
@@ -224,7 +265,6 @@ final class PlaybackManager: ObservableObject {
         startPlayingCurrentTrack()
     }
 
-    /// 随机播放指定列表
     func shuffleAndPlay(_ tracks: [Track], source: String = "tr:ios") {
         guard !tracks.isEmpty else { return }
         isShuffleEnabled = true
@@ -232,7 +272,6 @@ final class PlaybackManager: ObservableObject {
         playTracks(shuffled, startingAt: 0, source: source)
     }
 
-    /// 插入到下一首播放
     func playNextInQueue(_ track: Track) {
         if queue.isEmpty {
             playTracks([track], startingAt: 0)
@@ -242,7 +281,6 @@ final class PlaybackManager: ObservableObject {
         queue.insert(track, at: insertIndex)
     }
 
-    /// 追加到播放队列末尾
     func appendToQueue(_ tracks: [Track]) {
         guard !tracks.isEmpty else { return }
         if queue.isEmpty {
@@ -295,6 +333,7 @@ final class PlaybackManager: ObservableObject {
         currentIndex = -1
         lyrics = nil
         currentLyricIndex = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
     func togglePlayPause() {
@@ -308,9 +347,9 @@ final class PlaybackManager: ObservableObject {
     func pause() {
         switch activeEngine {
         case .avPlayer:
-            avPlayer?.pause()
+            avPlayer.pause()
         case .sfbAudioEngine:
-            sfbAdapter.pause()
+            sfbAdapter?.pause()
         }
         isPlaying = false
         updateNowPlayingPlaybackState()
@@ -321,11 +360,11 @@ final class PlaybackManager: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(true)
         switch activeEngine {
         case .avPlayer:
-            avPlayer?.play()
+            avPlayer.play()
             isPlaying = true
         case .sfbAudioEngine:
             do {
-                try sfbAdapter.resume()
+                try sfbAdapter?.resume()
                 isPlaying = true
             } catch {
                 playbackError = "恢复播放失败：\(error.localizedDescription)"
@@ -339,10 +378,11 @@ final class PlaybackManager: ObservableObject {
         currentTime = clamped
         switch activeEngine {
         case .avPlayer:
+            guard avPlayer.currentItem != nil else { return }
             let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
-            avPlayer?.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            avPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
         case .sfbAudioEngine:
-            sfbAdapter.seek(to: clamped)
+            sfbAdapter?.seek(to: clamped)
         }
         updateCurrentLyricIndex()
         updateNowPlayingPlaybackState()
@@ -398,7 +438,6 @@ final class PlaybackManager: ObservableObject {
         }
     }
 
-    /// 切换当前歌曲收藏状态并同步队列中的副本
     func toggleFavoriteForCurrentTrack() async {
         guard let track = currentTrack else { return }
         let newValue = !track.isFavorite
@@ -416,16 +455,17 @@ final class PlaybackManager: ObservableObject {
         }
     }
 
-    // MARK: - 核心双引擎调度
+    // MARK: - 核心双引擎调度（严格按序清理，杜绝切歌闪退）
 
     private func stopAll() {
+        // 1. 立即切换代际号并取消异步任务，屏蔽所有旧歌迟到回调
+        currentLoadID = UUID()
         currentLoadTask?.cancel()
         currentLoadTask = nil
+        artworkLyricsTask?.cancel()
+        artworkLyricsTask = nil
 
-        if let obs = avPlayerTimeObserver {
-            avPlayer?.removeTimeObserver(obs)
-            avPlayerTimeObserver = nil
-        }
+        // 2. 先解除旧 AVPlayerItem 的观察者，再暂停并卸下 currentItem，再取消 Asset 与 ResourceLoader
         if let endObs = avItemEndObserver {
             NotificationCenter.default.removeObserver(endObs)
             avItemEndObserver = nil
@@ -433,14 +473,22 @@ final class PlaybackManager: ObservableObject {
         avItemStatusObservation?.invalidate()
         avItemStatusObservation = nil
 
+        avPlayer.pause()
+        avPlayer.replaceCurrentItem(with: nil)
+
+        currentAsset?.cancelLoading()
+        currentAsset?.resourceLoader.setDelegate(nil, queue: nil)
+        currentAsset = nil
+
         resourceLoaderDelegate?.cancelAll()
         resourceLoaderDelegate = nil
-        avPlayer?.pause()
-        avPlayer = nil
 
+        // 3. 仅当 SFBAudioEngine 已创建且活跃时才停止它
         sfbProgressTimer?.invalidate()
         sfbProgressTimer = nil
-        sfbAdapter.stop()
+        if let adapter = sfbAdapter, activeEngine == .sfbAudioEngine || adapter.isPlaying {
+            adapter.stop()
+        }
 
         isPlaying = false
         isBuffering = false
@@ -451,18 +499,18 @@ final class PlaybackManager: ObservableObject {
         guard let track = currentTrack else { return }
         stopAll()
 
+        let loadID = currentLoadID
         playbackError = nil
         currentTime = 0
         duration = Double(max(track.duration, 1))
         isBuffering = true
         bufferingProgress = 0
-        playSessionStartDate = Date()
         hasReportedScrobbleForCurrent = false
         currentArtworkImage = nil
 
         try? AVAudioSession.sharedInstance().setActive(true)
         updateNowPlayingMetadata(for: track, artwork: nil)
-        loadArtworkAndLyrics(for: track)
+        loadArtworkAndLyrics(for: track, loadID: loadID)
         preloadUpcomingTrack()
 
         let ext = track.fileExtension
@@ -470,47 +518,48 @@ final class PlaybackManager: ObservableObject {
 
         if let localURL = AudioCacheManager.shared.localPlayableURL(for: track) {
             if needsSFB {
-                playLocalWithSFB(fileURL: localURL, track: track)
+                playLocalWithSFB(fileURL: localURL, track: track, loadID: loadID)
             } else {
-                playLocalWithAVPlayer(fileURL: localURL, track: track)
+                playLocalWithAVPlayer(fileURL: localURL, track: track, loadID: loadID)
             }
             return
         }
 
-        // 未命中本地缓存，需要网络加载
         if needsSFB {
-            // 非苹果原生格式（OGG / Opus / APE / WV 等）：先高速缓冲落盘，再用 SFBAudioEngine 本地全格式解码
             activeEngine = .sfbAudioEngine
             currentLoadTask = Task { [weak self] in
                 guard let self = self else { return }
                 do {
                     let cachedFileURL = try await AudioCacheManager.shared.fetchIntoStreamCache(track: track) { pct in
-                        Task { @MainActor in
+                        Task { @MainActor [weak self] in
+                            guard let self = self, self.currentLoadID == loadID else { return }
                             self.bufferingProgress = pct
                         }
                     }
-                    guard !Task.isCancelled else { return }
-                    self.playLocalWithSFB(fileURL: cachedFileURL, track: track)
+                    guard !Task.isCancelled, self.currentLoadID == loadID else { return }
+                    self.playLocalWithSFB(fileURL: cachedFileURL, track: track, loadID: loadID)
                 } catch is CancellationError {
                     return
                 } catch {
+                    guard self.currentLoadID == loadID else { return }
                     self.isBuffering = false
                     self.playbackError = "音频缓冲失败：\(error.localizedDescription)"
                 }
             }
         } else {
-            // 苹果原生流式格式（MP3 / AAC / M4A / WAV / ALAC / FLAC）：走 AVPlayer + 边听边存代理
-            playRemoteWithAVPlayer(track: track)
+            playRemoteWithAVPlayer(track: track, loadID: loadID)
         }
     }
 
-    private func playLocalWithAVPlayer(fileURL: URL, track: Track) {
+    private func playLocalWithAVPlayer(fileURL: URL, track: Track, loadID: UUID) {
         activeEngine = .avPlayer
-        let item = AVPlayerItem(url: fileURL)
-        attachAVPlayer(item: item, track: track, allowFallbackToSFB: true)
+        let asset = AVURLAsset(url: fileURL)
+        currentAsset = asset
+        let item = AVPlayerItem(asset: asset)
+        attachAVPlayerItem(item, track: track, loadID: loadID, allowFallbackToSFB: true)
     }
 
-    private func playRemoteWithAVPlayer(track: Track) {
+    private func playRemoteWithAVPlayer(track: Track, loadID: UUID) {
         guard let remoteURL = APIClient.shared.audioStreamURL(for: track),
               let customURL = CachingResourceLoaderDelegate.customURL(from: remoteURL) else {
             isBuffering = false
@@ -527,19 +576,18 @@ final class PlaybackManager: ObservableObject {
         resourceLoaderDelegate = loader
 
         let asset = AVURLAsset(url: customURL)
-        asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "com.swingmusic.avloader"))
+        asset.resourceLoader.setDelegate(loader, queue: resourceLoaderCallbackQueue)
+        currentAsset = asset
         let item = AVPlayerItem(asset: asset)
-        attachAVPlayer(item: item, track: track, allowFallbackToSFB: true)
+        attachAVPlayerItem(item, track: track, loadID: loadID, allowFallbackToSFB: true)
     }
 
-    private func attachAVPlayer(item: AVPlayerItem, track: Track, allowFallbackToSFB: Bool) {
-        let player = AVPlayer(playerItem: item)
-        player.automaticallyWaitsToMinimizeStalling = true
-        self.avPlayer = player
-
+    private func attachAVPlayerItem(_ item: AVPlayerItem, track: Track, loadID: UUID, allowFallbackToSFB: Bool) {
         avItemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
-                guard let self = self, self.avPlayer?.currentItem === observedItem else { return }
+                guard let self = self,
+                      self.currentLoadID == loadID,
+                      self.avPlayer.currentItem === observedItem else { return }
                 switch observedItem.status {
                 case .readyToPlay:
                     self.isBuffering = false
@@ -550,8 +598,7 @@ final class PlaybackManager: ObservableObject {
                     self.updateNowPlayingPlaybackState()
                 case .failed:
                     if allowFallbackToSFB {
-                        // AVPlayer 不兼容该编码变体时自动降级到 SFBAudioEngine！
-                        self.fallbackToSFBEngine(for: track)
+                        self.fallbackToSFBEngine(for: track, expectedLoadID: loadID)
                     } else {
                         self.isBuffering = false
                         self.isPlaying = false
@@ -568,70 +615,60 @@ final class PlaybackManager: ObservableObject {
             object: item,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                self?.handleTrackDidFinish()
-            }
-        }
-
-        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        avPlayerTimeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self = self, self.activeEngine == .avPlayer else { return }
-                let sec = time.seconds
-                if sec.isFinite && sec >= 0 {
-                    self.currentTime = sec
-                    self.updateCurrentLyricIndex()
-                }
-                if let dur = self.avPlayer?.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
-                    self.duration = dur
-                }
-                self.isPlaying = (self.avPlayer?.rate ?? 0) > 0
-                if self.isPlaying {
-                    self.isBuffering = false
-                }
+                guard let self = self, self.currentLoadID == loadID else { return }
+                self.handleTrackDidFinish()
             }
         }
 
-        player.play()
+        avPlayer.replaceCurrentItem(with: item)
+        avPlayer.play()
         isPlaying = true
         updateNowPlayingPlaybackState()
     }
 
     /// 当 AVPlayer 遇到不兼容编码时自动切换到 SFBAudioEngine 兜底解码
-    private func fallbackToSFBEngine(for track: Track) {
+    private func fallbackToSFBEngine(for track: Track, expectedLoadID: UUID) {
+        guard currentLoadID == expectedLoadID else { return }
         stopAll()
+        let fallbackLoadID = currentLoadID
         activeEngine = .sfbAudioEngine
         isBuffering = true
+
         currentLoadTask = Task { [weak self] in
             guard let self = self else { return }
             do {
                 let localURL = try await AudioCacheManager.shared.fetchIntoStreamCache(track: track) { pct in
-                    Task { @MainActor in
+                    Task { @MainActor [weak self] in
+                        guard let self = self, self.currentLoadID == fallbackLoadID else { return }
                         self.bufferingProgress = pct
                     }
                 }
-                guard !Task.isCancelled else { return }
-                self.playLocalWithSFB(fileURL: localURL, track: track)
+                guard !Task.isCancelled, self.currentLoadID == fallbackLoadID else { return }
+                self.playLocalWithSFB(fileURL: localURL, track: track, loadID: fallbackLoadID)
             } catch is CancellationError {
                 return
             } catch {
+                guard self.currentLoadID == fallbackLoadID else { return }
                 self.isBuffering = false
                 self.playbackError = "降级解码失败：\(error.localizedDescription)"
             }
         }
     }
 
-    private func playLocalWithSFB(fileURL: URL, track: Track) {
+    private func playLocalWithSFB(fileURL: URL, track: Track, loadID: UUID) {
+        guard currentLoadID == loadID else { return }
         activeEngine = .sfbAudioEngine
+        let adapter = getOrCreateSFBAdapter()
         do {
-            try sfbAdapter.play(fileURL: fileURL)
+            try adapter.play(fileURL: fileURL)
             isBuffering = false
             isPlaying = true
-            let total = sfbAdapter.totalTime
+            let total = adapter.totalTime
             if total.isFinite && total > 0 {
                 duration = total
             }
-            startSFBProgressTimer()
+            startSFBProgressTimer(loadID: loadID)
             updateNowPlayingPlaybackState()
         } catch {
             isBuffering = false
@@ -640,21 +677,25 @@ final class PlaybackManager: ObservableObject {
         }
     }
 
-    private func startSFBProgressTimer() {
+    private func startSFBProgressTimer(loadID: UUID) {
         sfbProgressTimer?.invalidate()
         sfbProgressTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self = self, self.activeEngine == .sfbAudioEngine else { return }
-                let cur = self.sfbAdapter.currentTime
+                guard let self = self,
+                      self.currentLoadID == loadID,
+                      self.activeEngine == .sfbAudioEngine,
+                      let adapter = self.sfbAdapter else { return }
+
+                let cur = adapter.currentTime
                 if cur.isFinite && cur >= 0 {
                     self.currentTime = cur
                     self.updateCurrentLyricIndex()
                 }
-                let total = self.sfbAdapter.totalTime
+                let total = adapter.totalTime
                 if total.isFinite && total > 0 {
                     self.duration = total
                 }
-                self.isPlaying = self.sfbAdapter.isPlaying
+                self.isPlaying = adapter.isPlaying
             }
         }
     }
@@ -666,34 +707,30 @@ final class PlaybackManager: ObservableObject {
 
     // MARK: - 封面、歌词、预缓存与锁屏更新
 
-    private func loadArtworkAndLyrics(for track: Track) {
+    private func loadArtworkAndLyrics(for track: Track, loadID: UUID) {
         let trackhash = track.trackhash
         lyrics = AudioCacheManager.shared.loadCachedLyrics(for: trackhash)
         currentLyricIndex = nil
         isLoadingLyrics = (lyrics == nil)
 
-        Task { [weak self] in
+        artworkLyricsTask = Task { [weak self] in
             guard let self = self else { return }
 
-            // 1. 加载高清封面给锁屏 NowPlaying 使用
             var img = ImageCacheManager.shared.loadOfflineArtwork(albumhash: track.albumhash, trackhash: track.trackhash)
             if img == nil, let url = APIClient.shared.thumbnailURL(image: track.image, size: "large") {
                 img = await ImageCacheManager.shared.loadImage(from: url)
             }
-            if self.currentTrack?.trackhash == trackhash {
-                self.currentArtworkImage = img
-                self.updateNowPlayingMetadata(for: track, artwork: img)
-            }
+            guard !Task.isCancelled, self.currentLoadID == loadID else { return }
+            self.currentArtworkImage = img
+            self.updateNowPlayingMetadata(for: track, artwork: img)
 
-            // 2. 拉取歌词（离线则保留本地缓存歌词）
             if let fetched = try? await APIClient.shared.fetchLyrics(trackhash: track.trackhash, filepath: track.filepath) {
                 AudioCacheManager.shared.saveLyricsCache(fetched, for: trackhash)
-                if self.currentTrack?.trackhash == trackhash {
-                    self.lyrics = fetched
-                    self.isLoadingLyrics = false
-                    self.updateCurrentLyricIndex()
-                }
-            } else if self.currentTrack?.trackhash == trackhash {
+                guard !Task.isCancelled, self.currentLoadID == loadID else { return }
+                self.lyrics = fetched
+                self.isLoadingLyrics = false
+                self.updateCurrentLyricIndex()
+            } else if self.currentLoadID == loadID {
                 self.isLoadingLyrics = false
             }
         }
@@ -728,12 +765,14 @@ final class PlaybackManager: ObservableObject {
         info[MPMediaItemPropertyTitle] = track.title
         info[MPMediaItemPropertyArtist] = track.artistNames
         info[MPMediaItemPropertyAlbumTitle] = track.album
-        info[MPMediaItemPropertyPlaybackDuration] = duration
-        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        info[MPMediaItemPropertyPlaybackDuration] = max(duration, 1)
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, currentTime)
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
 
-        if let artwork = artwork {
+        if let artwork = artwork, artwork.size.width > 0, artwork.size.height > 0 {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
+        } else {
+            info.removeValue(forKey: MPMediaItemPropertyArtwork)
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -746,7 +785,6 @@ final class PlaybackManager: ObservableObject {
         updateNowPlayingMetadata(for: track, artwork: currentArtworkImage)
     }
 
-    /// 上报当前曲目的播放时长到 Swing Music 服务端（用于首页最近播放与听歌统计）
     private func reportPendingScrobbleIfNeeded() {
         guard !hasReportedScrobbleForCurrent, let track = currentTrack else { return }
         let listened = Int(currentTime)
