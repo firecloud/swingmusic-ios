@@ -6,6 +6,7 @@ import SFBAudioEngine
 /// 负责原生解码播放 OGG Vorbis / OGG Opus / FLAC / Monkey's Audio (APE) / WavPack / Musepack / TTA / Speex 等格式
 final class SFBAudioEngineAdapter: NSObject, AudioPlayer.Delegate {
     private let player = AudioPlayer()
+    private let timePitchNode = AVAudioUnitTimePitch()
     private let stateLock = NSLock()
 
     /// 每次 play/stop 递增的代际号，彻底隔离 SFBAudioPlayer 后台事件线程的迟到回调，杜绝切歌时误触 onEndOfAudio
@@ -20,6 +21,18 @@ final class SFBAudioEngineAdapter: NSObject, AudioPlayer.Delegate {
         super.init()
         player.delegate = self
         player.endOfAudioAction = .stop
+        timePitchNode.rate = 1.0
+        timePitchNode.pitch = 0.0
+        player.modifyProcessingGraph { [timePitchNode] engine in
+            engine.attach(timePitchNode)
+            engine.connect(timePitchNode, to: engine.mainMixerNode, format: nil)
+        }
+    }
+
+    /// 设置播放倍速（0.5x ~ 2.0x，变速不变调）
+    func setPlaybackRate(_ rate: Float) {
+        let clamped = max(0.5, min(rate, 2.0))
+        timePitchNode.rate = clamped
     }
 
     var isPlaying: Bool {
@@ -140,6 +153,11 @@ final class SFBAudioEngineAdapter: NSObject, AudioPlayer.Delegate {
             guard valid else { return }
             self.onError?(error)
         }
+    }
+
+    func audioPlayer(_ audioPlayer: AudioPlayer, reconfigureProcessingGraph engine: AVAudioEngine, with format: AVAudioFormat) -> AVAudioNode {
+        engine.connect(timePitchNode, to: engine.mainMixerNode, format: format)
+        return timePitchNode
     }
 
     func audioPlayer(_ audioPlayer: AudioPlayer, audioSessionInterruption userInfo: [AnyHashable: Any]?) {

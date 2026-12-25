@@ -402,6 +402,27 @@ final class APIClient {
         try await request(path: "/artist/\(artisthash)/tracks", method: "GET")
     }
 
+    /// 获取相似艺人（GET /artist/<artisthash>/similar）
+    func fetchSimilarArtists(artisthash: String, limit: Int = 12) async throws -> [Artist] {
+        try await request(
+            path: "/artist/\(artisthash)/similar",
+            method: "GET",
+            queryItems: [URLQueryItem(name: "limit", value: "\(limit)")]
+        )
+    }
+
+    /// 获取相似专辑（GET /album/similar?artisthash=...）
+    func fetchSimilarAlbums(artisthash: String, limit: Int = 12) async throws -> [Album] {
+        try await request(
+            path: "/album/similar",
+            method: "GET",
+            queryItems: [
+                URLQueryItem(name: "artisthash", value: artisthash),
+                URLQueryItem(name: "limit", value: "\(limit)")
+            ]
+        )
+    }
+
     func fetchFavorites(trackLimit: Int = 200, albumLimit: Int = 50, artistLimit: Int = 50) async throws -> FavoritesOverviewResponse {
         try await request(
             path: "/favorites",
@@ -488,8 +509,15 @@ final class APIClient {
         return res.playlist
     }
 
-    /// 更新歌单名称与设置（对齐 PUT /playlists/<id>/update multipart/form-data）
-    func updatePlaylist(playlistID: String, name: String, settings: PlaylistSettings) async throws {
+    /// 更新歌单名称、设置与可选自定义封面图片（对齐 PUT /playlists/<id>/update multipart/form-data）
+    func updatePlaylist(
+        playlistID: String,
+        name: String,
+        settings: PlaylistSettings,
+        imageData: Data? = nil,
+        imageFilename: String = "cover.jpg",
+        imageMimeType: String = "image/jpeg"
+    ) async throws {
         let url = try makeURL(path: "/playlists/\(playlistID)/update")
         let boundary = "Boundary-\(UUID().uuidString)"
         var req = URLRequest(url: url)
@@ -508,10 +536,19 @@ final class APIClient {
         }
         appendField(name: "name", value: name)
         appendField(name: "settings", value: settingsStr)
-        // 发送空 image 字段以满足 flask-openapi3 FileStorage 表单校验
-        body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"image\"; filename=\"\"\r\n".utf8))
-        body.append(Data("Content-Type: application/octet-stream\r\n\r\n\r\n".utf8))
+
+        if let imgData = imageData, !imgData.isEmpty {
+            body.append(Data("--\(boundary)\r\n".utf8))
+            body.append(Data("Content-Disposition: form-data; name=\"image\"; filename=\"\(imageFilename)\"\r\n".utf8))
+            body.append(Data("Content-Type: \(imageMimeType)\r\n\r\n".utf8))
+            body.append(imgData)
+            body.append(Data("\r\n".utf8))
+        } else {
+            // 未换图时发送空 image 字段以满足 flask-openapi3 FileStorage 表单校验
+            body.append(Data("--\(boundary)\r\n".utf8))
+            body.append(Data("Content-Disposition: form-data; name=\"image\"; filename=\"\"\r\n".utf8))
+            body.append(Data("Content-Type: application/octet-stream\r\n\r\n\r\n".utf8))
+        }
         body.append(Data("--\(boundary)--\r\n".utf8))
         req.httpBody = body
 
@@ -520,6 +557,11 @@ final class APIClient {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             throw APIError.serverError(statusCode: code, message: parseErrorMessage(from: data))
         }
+    }
+
+    /// 清除歌单自定义封面（恢复默认拼图）
+    func removePlaylistImage(playlistID: String) async throws {
+        _ = try await requestData(path: "/playlists/\(playlistID)/remove-img", method: "DELETE")
     }
 
     func deletePlaylist(playlistID: String) async throws {

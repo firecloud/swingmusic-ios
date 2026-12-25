@@ -45,6 +45,11 @@ struct FolderPageView: View {
     @State private var showFilterBar: Bool = false
     @State private var didInitialLoad: Bool = false
 
+    // 批量多选状态
+    @State private var isSelecting: Bool = false
+    @State private var selectedTrackHashes: Set<String> = []
+    @State private var batchPayload: BatchPlaylistPayload?
+
     init(folderPath: String, initialTitle: String, isRoot: Bool, playlistVM: PlaylistViewModel) {
         self.folderPath = folderPath
         self.initialTitle = initialTitle
@@ -75,22 +80,48 @@ struct FolderPageView: View {
             } else {
                 folderList
             }
+
+            if isSelecting {
+                BatchActionToolbar(
+                    selectedCount: selectedTrackHashes.count,
+                    onAddToPlaylist: {
+                        let hashes = selectedTracks.map(\.trackhash).joined(separator: ",")
+                        if !hashes.isEmpty {
+                            batchPayload = BatchPlaylistPayload(hashes: hashes, title: "已选 \(selectedTracks.count) 首歌曲")
+                        }
+                    },
+                    onAppendToQueue: {
+                        PlaybackManager.shared.appendToQueue(selectedTracks)
+                        exitSelection()
+                    },
+                    onDownload: {
+                        AudioCacheManager.shared.downloadTracks(selectedTracks)
+                        exitSelection()
+                    }
+                )
+            }
         }
         .background(Color(UIColor.systemGroupedBackground))
         .navigationTitle(isRoot ? vm.displayTitle : initialTitle)
         .navigationBarTitleDisplayMode(isRoot ? .large : .inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showFilterBar.toggle()
-                        if !showFilterBar { vm.filterText = "" }
+                if isSelecting {
+                    Button("完成") {
+                        exitSelection()
                     }
-                } label: {
-                    Image(systemName: showFilterBar ? "magnifyingglass.circle.fill" : "magnifyingglass")
-                }
+                } else {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showFilterBar.toggle()
+                            if !showFilterBar { vm.filterText = "" }
+                        }
+                    } label: {
+                        Image(systemName: showFilterBar ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                    }
 
-                folderMenu
+                    folderMenu
+                }
             }
         }
         .task {
@@ -111,6 +142,14 @@ struct FolderPageView: View {
             SaveFolderAsPlaylistSheet(
                 folderPath: vm.currentPath,
                 defaultName: vm.displayTitle,
+                playlistVM: playlistVM
+            )
+        }
+        .sheet(item: $batchPayload) { payload in
+            AddToPlaylistSheet(
+                itemType: "tracks",
+                itemHash: payload.hashes,
+                itemTitle: payload.title,
                 playlistVM: playlistVM
             )
         }
@@ -294,21 +333,43 @@ struct FolderPageView: View {
             }
 
             if !displayTracks.isEmpty {
-                Section(header: Text("歌曲 (\(displayTracks.count))")) {
-                    ForEach(Array(displayTracks.enumerated()), id: \.element.id) { idx, track in
-                        TrackRowView(
-                            track: track,
-                            onTap: {
-                                PlaybackManager.shared.playTracks(
-                                    displayTracks,
-                                    startingAt: idx,
-                                    source: "fo:\(vm.currentPath)"
-                                )
-                            },
-                            onAddToPlaylist: { t in
-                                trackForPlaylist = t
+                Section(header: HStack {
+                    Text(isSelecting ? "已选 \(selectedTrackHashes.count) / \(displayTracks.count) 首" : "歌曲 (\(displayTracks.count))")
+                    Spacer()
+                    if isSelecting {
+                        Button(selectedTrackHashes.count == displayTracks.count ? "取消全选" : "全选") {
+                            if selectedTrackHashes.count == displayTracks.count {
+                                selectedTrackHashes.removeAll()
+                            } else {
+                                selectedTrackHashes = Set(displayTracks.map(\.trackhash))
                             }
-                        )
+                        }
+                        .font(.caption)
+                    }
+                }) {
+                    ForEach(Array(displayTracks.enumerated()), id: \.element.id) { idx, track in
+                        if isSelecting {
+                            SelectableTrackRowView(
+                                track: track,
+                                isSelected: selectedTrackHashes.contains(track.trackhash)
+                            ) {
+                                toggleSelection(track.trackhash)
+                            }
+                        } else {
+                            TrackRowView(
+                                track: track,
+                                onTap: {
+                                    PlaybackManager.shared.playTracks(
+                                        displayTracks,
+                                        startingAt: idx,
+                                        source: "fo:\(vm.currentPath)"
+                                    )
+                                },
+                                onAddToPlaylist: { t in
+                                    trackForPlaylist = t
+                                }
+                            )
+                        }
                     }
                 }
             } else if !vm.isLoading && displayFolders.isEmpty && vm.errorMessage == nil {
@@ -343,6 +404,17 @@ struct FolderPageView: View {
 
     private var folderMenu: some View {
         Menu {
+            if !vm.filteredTracks.isEmpty {
+                Button {
+                    isSelecting = true
+                    selectedTrackHashes.removeAll()
+                } label: {
+                    Label("批量多选歌曲", systemImage: "checkmark.circle")
+                }
+
+                Divider()
+            }
+
             Menu("歌曲排序") {
                 ForEach(FolderBrowserViewModel.trackSortOptions, id: \.key) { opt in
                     Button {
@@ -416,6 +488,23 @@ struct FolderPageView: View {
         } label: {
             Image(systemName: "ellipsis.circle")
         }
+    }
+
+    private var selectedTracks: [Track] {
+        vm.filteredTracks.filter { selectedTrackHashes.contains($0.trackhash) }
+    }
+
+    private func toggleSelection(_ hash: String) {
+        if selectedTrackHashes.contains(hash) {
+            selectedTrackHashes.remove(hash)
+        } else {
+            selectedTrackHashes.insert(hash)
+        }
+    }
+
+    private func exitSelection() {
+        isSelecting = false
+        selectedTrackHashes.removeAll()
     }
 }
 

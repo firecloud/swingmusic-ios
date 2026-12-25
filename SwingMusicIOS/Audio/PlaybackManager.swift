@@ -94,7 +94,10 @@ final class PlaybackManager: ObservableObject {
     @Published private(set) var isBuffering: Bool = false
     @Published var repeatMode: RepeatMode = .off
     @Published var isShuffleEnabled: Bool = false
+    @Published private(set) var playbackRate: Float = 1.0
     @Published private(set) var activeEngine: ActiveEngineKind = .avPlayer
+
+    static let supportedPlaybackRates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     @Published private(set) var playbackError: String?
 
     @Published private(set) var lyrics: LyricsResponse?
@@ -211,6 +214,7 @@ final class PlaybackManager: ObservableObject {
             self.playbackError = "SFBAudioEngine 解码失败：\(error.localizedDescription)"
         }
         sfbAdapter = adapter
+        adapter.setPlaybackRate(playbackRate)
         return adapter
     }
 
@@ -618,6 +622,28 @@ final class PlaybackManager: ObservableObject {
         savePlaybackSnapshot(force: false)
     }
 
+    func setPlaybackRate(_ rate: Float) {
+        let clamped = max(0.5, min(rate, 2.0))
+        playbackRate = clamped
+        switch activeEngine {
+        case .avPlayer:
+            if isPlaying {
+                avPlayer.rate = clamped
+            }
+        case .sfbAudioEngine:
+            sfbAdapter?.setPlaybackRate(clamped)
+        }
+        updateNowPlayingPlaybackState()
+    }
+
+    var formattedPlaybackRate: String {
+        if playbackRate == 1.0 { return "1x" }
+        if playbackRate.truncatingRemainder(dividingBy: 1.0) == 0 {
+            return "\(Int(playbackRate))x"
+        }
+        return String(format: "%.2gx", playbackRate)
+    }
+
     func resume() {
         guard currentTrack != nil else { return }
         // 若是刚从断点续播快照恢复但尚未加载媒体，点击播放时无缝载入并跳转到上次秒数
@@ -629,10 +655,11 @@ final class PlaybackManager: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(true)
         switch activeEngine {
         case .avPlayer:
-            avPlayer.play()
+            avPlayer.rate = playbackRate
             isPlaying = true
         case .sfbAudioEngine:
             do {
+                sfbAdapter?.setPlaybackRate(playbackRate)
                 try sfbAdapter?.resume()
                 isPlaying = true
             } catch {
@@ -899,8 +926,9 @@ final class PlaybackManager: ObservableObject {
             }
         }
 
+        item.audioTimePitchAlgorithm = .timeDomain
         avPlayer.replaceCurrentItem(with: item)
-        avPlayer.play()
+        avPlayer.rate = playbackRate
         isPlaying = true
         updateNowPlayingPlaybackState()
     }
@@ -938,6 +966,7 @@ final class PlaybackManager: ObservableObject {
         guard currentLoadID == loadID else { return }
         activeEngine = .sfbAudioEngine
         let adapter = getOrCreateSFBAdapter()
+        adapter.setPlaybackRate(playbackRate)
         do {
             try adapter.play(fileURL: fileURL)
             isBuffering = false
@@ -1060,7 +1089,7 @@ final class PlaybackManager: ObservableObject {
         info[MPMediaItemPropertyAlbumTitle] = track.album
         info[MPMediaItemPropertyPlaybackDuration] = max(duration, 1)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, currentTime)
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(playbackRate) : 0.0
 
         if let artwork = artwork, artwork.size.width > 0, artwork.size.height > 0 {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }

@@ -5,6 +5,7 @@ struct SettingsView: View {
     @EnvironmentObject var session: SessionStore
     @ObservedObject private var router = EndpointRouter.shared
     @ObservedObject private var cache = AudioCacheManager.shared
+    @ObservedObject private var theme = ThemeManager.shared
 
     @State private var showLogoutConfirm: Bool = false
     @State private var showEditEndpointsSheet: Bool = false
@@ -125,6 +126,46 @@ struct SettingsView: View {
                 }
             }
 
+            // MARK: - 外观与主题配色
+            Section(header: Text("外观与主题")) {
+                Picker("深浅色外观", selection: $theme.appearance) {
+                    ForEach(AppAppearanceMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("主题强调色")
+                        .font(.subheadline)
+                    HStack(spacing: 12) {
+                        ForEach(AppAccentTheme.allCases) { item in
+                            Button {
+                                theme.accentTheme = item
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(item.color)
+                                        .frame(width: 30, height: 30)
+                                    if theme.accentTheme == item {
+                                        Circle()
+                                            .stroke(Color.primary, lineWidth: 2.5)
+                                            .frame(width: 36, height: 36)
+                                        Image(systemName: "checkmark")
+                                            .font(.caption2.bold())
+                                            .foregroundColor(.white)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Text("当前配色：\(theme.accentTheme.displayName)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.vertical, 4)
+            }
+
             // MARK: - 播放与缓存策略
             Section(
                 header: Text("播放与缓存策略"),
@@ -201,7 +242,7 @@ struct SettingsView: View {
                 HStack {
                     Text("目标系统")
                     Spacer()
-                    Text("iOS 15.0+ (TrollStore 适配 · v1.3.1)")
+                    Text("iOS 15.0+ (TrollStore 适配 · v1.4.0)")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

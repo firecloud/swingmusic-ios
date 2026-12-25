@@ -8,6 +8,7 @@ struct ArtistDetailView: View {
     @ObservedObject private var playback = PlaybackManager.shared
 
     @State private var detail: ArtistDetailResponse?
+    @State private var similarArtists: [Artist] = []
     @State private var isLoading: Bool = false
     @State private var isFavorite: Bool = false
     @State private var trackForPlaylist: Track?
@@ -90,6 +91,32 @@ struct ArtistDetailView: View {
                 albumSection(title: "精选与合辑", albums: comps)
             }
 
+            if !similarArtists.isEmpty {
+                Section(header: Text("相似艺人推荐")) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 14) {
+                            ForEach(similarArtists) { simArtist in
+                                NavigationLink {
+                                    ArtistDetailView(artisthash: simArtist.artisthash, initialName: simArtist.name, playlistVM: playlistVM)
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        ArtworkView(source: .artist(image: simArtist.image, size: "medium"), isCircular: true)
+                                            .frame(width: 84, height: 84)
+                                        Text(simArtist.name)
+                                            .font(.caption.bold())
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(width: 88)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+
             if isLoading && detail == nil {
                 Section {
                     ProgressView("正在加载艺人信息...")
@@ -157,6 +184,9 @@ struct ArtistDetailView: View {
         if let res = try? await APIClient.shared.fetchArtistDetail(artisthash: artisthash) {
             detail = res
             isFavorite = res.artist.isFavorite
+        }
+        if let sim = try? await APIClient.shared.fetchSimilarArtists(artisthash: artisthash, limit: 12) {
+            similarArtists = sim.filter { $0.artisthash != artisthash }
         }
     }
 }

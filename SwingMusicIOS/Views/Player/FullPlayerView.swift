@@ -36,6 +36,9 @@ struct FullPlayerView: View {
     @State private var showLyrics: Bool = false
     @State private var showQueue: Bool = false
     @State private var showAddToPlaylist: Bool = false
+    @State private var navigateToAlbum: Bool = false
+    @State private var navigateToArtist: Bool = false
+    @State private var navigateToFolder: Bool = false
     @State private var isDraggingSlider: Bool = false
     @State private var dragValue: Double = 0
     @State private var artworkDragOffset: CGFloat = 0
@@ -67,10 +70,24 @@ struct FullPlayerView: View {
                             Spacer()
 
                             VStack(spacing: 3) {
-                                Text(track.album)
-                                    .font(.caption)
-                                    .foregroundColor(.white.opacity(0.75))
-                                    .lineLimit(1)
+                                // 点击专辑名直接跳转专辑详情
+                                Button {
+                                    if !track.albumhash.isEmpty {
+                                        navigateToAlbum = true
+                                    }
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Text(track.album)
+                                            .font(.caption)
+                                            .lineLimit(1)
+                                        if !track.albumhash.isEmpty {
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 8, weight: .bold))
+                                        }
+                                    }
+                                    .foregroundColor(.white.opacity(0.78))
+                                }
+
                                 HStack(spacing: 6) {
                                     Text(track.qualityBadge)
                                         .font(.system(size: 10, weight: .bold))
@@ -80,9 +97,29 @@ struct FullPlayerView: View {
                                         .foregroundColor(.white)
                                         .cornerRadius(5)
 
-                                    Text(playback.activeEngine.rawValue)
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundColor(.white.opacity(0.7))
+                                    // 快捷倍速切换菜单（0.5x ~ 2.0x 全格式变速不变调）
+                                    Menu {
+                                        ForEach(PlaybackManager.supportedPlaybackRates, id: \.self) { rate in
+                                            Button {
+                                                playback.setPlaybackRate(rate)
+                                            } label: {
+                                                HStack {
+                                                    Text(rate == 1.0 ? "1.0x（正常速度）" : String(format: "%.2gx", rate))
+                                                    if abs(playback.playbackRate - rate) < 0.01 {
+                                                        Image(systemName: "checkmark")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        Text(playback.formattedPlaybackRate)
+                                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(playback.playbackRate == 1.0 ? Color.white.opacity(0.14) : Color.yellow.opacity(0.32))
+                                            .foregroundColor(playback.playbackRate == 1.0 ? .white.opacity(0.85) : .yellow)
+                                            .cornerRadius(5)
+                                    }
 
                                     if let timerLabel = playback.formattedSleepTimerRemaining {
                                         Label(timerLabel, systemImage: "moon.zzz.fill")
@@ -149,20 +186,64 @@ struct FullPlayerView: View {
                             )
                         }
 
-                        // 曲目信息 + 收藏按钮
-                        HStack(alignment: .center) {
+                        // 曲目信息 + 一键直达菜单 + 收藏按钮
+                        HStack(alignment: .center, spacing: 10) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(track.title)
                                     .font(.title3.bold())
                                     .foregroundColor(.white)
                                     .lineLimit(1)
-                                Text(track.artistNames)
-                                    .font(.subheadline)
-                                    .foregroundColor(.white.opacity(0.78))
-                                    .lineLimit(1)
+
+                                Button {
+                                    if let firstArtist = track.artists.first, !firstArtist.artisthash.isEmpty {
+                                        navigateToArtist = true
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(track.artistNames)
+                                            .font(.subheadline)
+                                            .lineLimit(1)
+                                        if let firstArtist = track.artists.first, !firstArtist.artisthash.isEmpty {
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 10, weight: .semibold))
+                                        }
+                                    }
+                                    .foregroundColor(.white.opacity(0.82))
+                                }
                             }
 
                             Spacer()
+
+                            Menu {
+                                if let firstArtist = track.artists.first, !firstArtist.artisthash.isEmpty {
+                                    Button {
+                                        navigateToArtist = true
+                                    } label: {
+                                        Label("前往艺人：\(firstArtist.name)", systemImage: "person.circle")
+                                    }
+                                }
+                                if !track.albumhash.isEmpty {
+                                    Button {
+                                        navigateToAlbum = true
+                                    } label: {
+                                        Label("前往专辑：\(track.album)", systemImage: "opticaldisc")
+                                    }
+                                }
+                                if !track.folder.isEmpty {
+                                    Button {
+                                        navigateToFolder = true
+                                    } label: {
+                                        Label("定位所在文件夹", systemImage: "folder")
+                                    }
+                                }
+                                Divider()
+                                Text("解码引擎：\(playback.activeEngine.rawValue)")
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.title3)
+                                    .foregroundColor(.white.opacity(0.82))
+                                    .frame(width: 36, height: 36)
+                            }
 
                             Button {
                                 triggerLightHaptic()
@@ -170,8 +251,8 @@ struct FullPlayerView: View {
                             } label: {
                                 Image(systemName: track.isFavorite ? "heart.fill" : "heart")
                                     .font(.title2)
-                                    .foregroundColor(track.isFavorite ? .pink : .white.opacity(0.8))
-                                    .frame(width: 40, height: 40)
+                                    .foregroundColor(track.isFavorite ? .pink : .white.opacity(0.82))
+                                    .frame(width: 36, height: 36)
                             }
                         }
                         .padding(.horizontal, 24)
@@ -337,6 +418,39 @@ struct FullPlayerView: View {
                         isDraggingSlider = false
                         dragValue = 0
                     }
+                    .background(
+                        // iOS 15 兼容的隐式导航链接，用于从播放器直达艺人/专辑/所在文件夹
+                        Group {
+                            NavigationLink(
+                                destination: AlbumDetailView(
+                                    albumhash: track.albumhash,
+                                    initialTitle: track.album,
+                                    playlistVM: playlistVM
+                                ),
+                                isActive: $navigateToAlbum
+                            ) { EmptyView() }
+
+                            NavigationLink(
+                                destination: ArtistDetailView(
+                                    artisthash: track.artists.first?.artisthash ?? "",
+                                    initialName: track.artists.first?.name ?? track.artistNames,
+                                    playlistVM: playlistVM
+                                ),
+                                isActive: $navigateToArtist
+                            ) { EmptyView() }
+
+                            NavigationLink(
+                                destination: FolderPageView(
+                                    folderPath: track.folder.isEmpty ? "$home" : track.folder,
+                                    initialTitle: FolderBrowserViewModel.title(for: track.folder),
+                                    isRoot: false,
+                                    playlistVM: playlistVM
+                                ),
+                                isActive: $navigateToFolder
+                            ) { EmptyView() }
+                        }
+                        .hidden()
+                    )
                     .sheet(isPresented: $showQueue) {
                         QueueSheetView(playlistVM: playlistVM)
                     }

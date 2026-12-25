@@ -98,3 +98,18 @@
 - 更新 [MusicModels.swift](file:///h:/swingmusic/SwingMusicIOS/Models/MusicModels.swift)：在不改动 `hash` / `filepath` 的前提下，对曲目标题、专辑名、艺人名、目录名、歌词与统计文本自动应用乱码修复。
 - 更新 [SettingsView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Settings/SettingsView.swift)：新增「MP3 标签乱码修复」策略选择（默认开启简体 GBK/GB18030 优先，可切繁体 Big5 或关闭）。
 - 升级 [project.yml](file:///h:/swingmusic/project.yml) 版本号至 `1.3.1` (build 6)。
+- 已通过 GitHub Actions Run `51716609180`（commit `dbf86b9`）编译打包并发布 Release `v1.3.1`，本地同步保存 [SwingMusic-1.3.1-iOS15-TrollStore.ipa](file:///h:/swingmusic/dist/SwingMusic-1.3.1-iOS15-TrollStore.ipa)（3.44 MB）。
+
+## 2026-12-25 — v1.4.0 进阶功能全面升级
+- **播放器直达跳转 + 相似推荐 + 全格式倍速播放**：
+  - 修改 [FullPlayerView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Player/FullPlayerView.swift)：支持点击专辑名直达专辑页、点击歌手名直达艺人页、菜单一键定位歌曲所在文件夹；顶栏新增 `0.5x ~ 2.0x` 倍速切换菜单。
+  - 修改 [PlaybackManager.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/PlaybackManager.swift) 与 [SFBAudioEngineAdapter.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/SFBAudioEngineAdapter.swift)：`AVPlayer`（`.timeDomain`）与 `SFBAudioEngine`（内置 `AVAudioUnitTimePitch` 节点）全格式均支持 `0.5x ~ 2.0x` 变速不变调，并同步锁屏播放速率。
+  - 修改 [APIClient.swift](file:///h:/swingmusic/SwingMusicIOS/Networking/APIClient.swift)、[AlbumDetailView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Library/AlbumDetailView.swift) 与 [ArtistDetailView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Library/ArtistDetailView.swift)：对接 `/artist/<hash>/similar` 与 `/album/similar`，补全专辑其他版本与相似专辑/相似艺人横向推荐。
+- **主题外观切换 + 相册更换歌单封面**：
+  - 新增 [ThemeManager.swift](file:///h:/swingmusic/SwingMusicIOS/ViewModels/ThemeManager.swift) 与 [PhotoPickerSheet.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Components/PhotoPickerSheet.swift)（封装 iOS 15 原生 `PHPickerViewController` 隐私选图）。
+  - 修改 [SettingsView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Settings/SettingsView.swift) 与 [SwingMusicIOSApp.swift](file:///h:/swingmusic/SwingMusicIOS/App/SwingMusicIOSApp.swift)：支持深色/浅色/跟随系统与 6 款主题强调色即时切换。
+  - 修改 [PlaylistDetailView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Playlist/PlaylistDetailView.swift)：支持从相册选图压缩上传更换歌单封面（`PUT /playlists/<id>/update`）与恢复默认拼接封面（`DELETE /playlists/<id>/remove-img`）。
+- **列表批量多选 + 离线曲库分组搜索 + 下载任务管理中心**：
+  - 新增 [BatchSelectionComponents.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Components/BatchSelectionComponents.swift)，在 [FolderBrowserView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Folder/FolderBrowserView.swift)、[AlbumDetailView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Library/AlbumDetailView.swift) 与 [PlaylistDetailView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Playlist/PlaylistDetailView.swift) 全面接入多选模式（批量加歌单 / 加队列 / 离线下载）。
+  - 升级 [AudioCacheManager.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/AudioCacheManager.swift) 与 [OfflineView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Library/OfflineView.swift)：新增可视化下载任务管理（实时进度条、失败一键重试、单曲/全部取消），离线曲库支持本地实时搜索及按全部歌曲/专辑/艺人分组浏览。
+- 升级 [project.yml](file:///h:/swingmusic/project.yml) 版本号至 `1.4.0` (build 7)。

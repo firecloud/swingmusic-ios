@@ -9,7 +9,28 @@ final class AudioCacheManager: ObservableObject {
 
     @Published private(set) var offlineRecords: [OfflineTrackRecord] = []
     @Published private(set) var downloadStates: [String: DownloadTaskState] = [:]
+    /// 记录下载队列中曲目的元数据（用于下载管理中心展示进行中与失败任务）
+    @Published private(set) var downloadQueueTracks: [String: Track] = [:]
     @Published private(set) var cacheStats = CacheStats(streamCacheBytes: 0, streamCacheCount: 0, offlineBytes: 0, offlineCount: 0)
+
+    /// 正在下载或失败的任务列表（供下载管理中心展示）
+    var pendingDownloadItems: [(track: Track, state: DownloadTaskState)] {
+        downloadQueueTracks.compactMap { hash, track in
+            guard let state = downloadStates[hash] else { return nil }
+            switch state {
+            case .downloading, .failed:
+                return (track: track, state: state)
+            default:
+                return nil
+            }
+        }
+        .sorted { lhs, rhs in
+            // 下载中排在失败前面
+            if case .downloading = lhs.state, case .failed = rhs.state { return true }
+            if case .failed = lhs.state, case .downloading = rhs.state { return false }
+            return lhs.track.title < rhs.track.title
+        }
+    }
 
     /// 边听边存开关（默认开启）
     @Published var cacheWhileStreaming: Bool {
@@ -240,6 +261,7 @@ final class AudioCacheManager: ObservableObject {
         let task = Task { [weak self] in
             guard let self = self else { return }
             await MainActor.run {
+                self.downloadQueueTracks[track.trackhash] = track
                 self.downloadStates[track.trackhash] = .downloading(progress: 0.01)
             }
 
@@ -291,7 +313,13 @@ final class AudioCacheManager: ObservableObject {
                     self.offlineRecords.insert(record, at: 0)
                     self.saveOfflineIndex()
                     self.downloadStates[track.trackhash] = .downloaded
+                    self.downloadQueueTracks.removeValue(forKey: track.trackhash)
                     self.refreshStats()
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.downloadStates[track.trackhash] = .idle
+                    self.downloadQueueTracks.removeValue(forKey: track.trackhash)
                 }
             } catch {
                 await MainActor.run {
@@ -311,6 +339,51 @@ final class AudioCacheManager: ObservableObject {
 
     func downloadTracks(_ tracks: [Track]) {
         for track in tracks {
+            downloadTrack(track)
+        }
+    }
+
+    func cancelDownload(trackhash: String) {
+        lock.lock()
+        activeDownloads[trackhash]?.cancel()
+        activeDownloads.removeValue(forKey: trackhash)
+        lock.unlock()
+
+        DispatchQueue.main.async {
+            self.downloadStates[trackhash] = .idle
+            self.downloadQueueTracks.removeValue(forKey: trackhash)
+        }
+    }
+
+    func cancelAllDownloads() {
+        lock.lock()
+        let tasks = Array(activeDownloads.values)
+        activeDownloads.removeAll()
+        lock.unlock()
+
+        for task in tasks {
+            task.cancel()
+        }
+
+        DispatchQueue.main.async {
+            for hash in self.downloadQueueTracks.keys {
+                if !self.isDownloaded(trackhash: hash) {
+                    self.downloadStates[hash] = .idle
+                }
+            }
+            self.downloadQueueTracks.removeAll()
+        }
+    }
+
+    func retryFailedDownloads() {
+        let failedTracks: [Track] = downloadQueueTracks.compactMap { hash, track in
+            if case .failed = downloadStates[hash] {
+                return track
+            }
+            return nil
+        }
+        for track in failedTracks {
+            downloadStates[track.trackhash] = .idle
             downloadTrack(track)
         }
     }
