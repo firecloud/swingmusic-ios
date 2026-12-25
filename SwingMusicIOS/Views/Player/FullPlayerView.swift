@@ -1,6 +1,30 @@
 import SwiftUI
+import AVKit
+import UIKit
 
-/// 全屏播放器（大封面、进度拖拽、音频格式/解码引擎标识、同步滚动歌词、收藏/下载/加歌单/队列）
+/// 原生 AirPlay / 蓝牙音频输出选择器封装（支持 iOS 15+）
+struct AirPlayRoutePickerView: UIViewRepresentable {
+    var tintColor: UIColor = .white
+    var activeTintColor: UIColor = .systemBlue
+
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = tintColor
+        picker.activeTintColor = activeTintColor
+        picker.prioritizesVideoDevices = false
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.tintColor = tintColor
+        uiView.activeTintColor = activeTintColor
+    }
+}
+
+/// 全屏沉浸式播放器
+/// - 动态封面高斯模糊渐变背景（Apple Music 质感）
+/// - 封面左右滑动切歌（含阻尼跟手与触觉反馈）
+/// - AirPlay 音频输出切换、睡眠定时关闭、同步滚动歌词、在线歌词插件搜索、字号切换、下载/收藏/加歌单/队列
 struct FullPlayerView: View {
     @ObservedObject private var playback = PlaybackManager.shared
     @ObservedObject private var progress = PlaybackProgressStore.shared
@@ -14,95 +38,140 @@ struct FullPlayerView: View {
     @State private var showAddToPlaylist: Bool = false
     @State private var isDraggingSlider: Bool = false
     @State private var dragValue: Double = 0
+    @State private var artworkDragOffset: CGFloat = 0
+    @AppStorage("pref_lyrics_font_scale") private var lyricsFontScale: Int = 1 // 0: 小 1: 中 2: 大
 
     var body: some View {
         NavigationView {
             ZStack {
-                Color(UIColor.systemBackground).ignoresSafeArea()
+                immersiveBackground
 
                 if let track = playback.currentTrack {
-                    VStack(spacing: 18) {
-                        // 顶部拖拽条与操作栏
+                    VStack(spacing: 16) {
+                        // 顶部拖拽指示条与导航栏
+                        Capsule()
+                            .fill(Color.white.opacity(0.32))
+                            .frame(width: 38, height: 4.5)
+                            .padding(.top, 8)
+
                         HStack {
                             Button {
                                 presentationMode.wrappedValue.dismiss()
                             } label: {
                                 Image(systemName: "chevron.down")
-                                    .font(.title3)
-                                    .foregroundColor(.primary)
-                                    .padding(8)
+                                    .font(.title3.bold())
+                                    .foregroundColor(.white)
+                                    .frame(width: 36, height: 36)
                             }
 
                             Spacer()
 
-                            VStack(spacing: 2) {
+                            VStack(spacing: 3) {
                                 Text(track.album)
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.white.opacity(0.75))
                                     .lineLimit(1)
                                 HStack(spacing: 6) {
                                     Text(track.qualityBadge)
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .padding(.horizontal, 6)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
-                                        .background(Color.accentColor.opacity(0.15))
-                                        .foregroundColor(.accentColor)
-                                        .cornerRadius(4)
+                                        .background(Color.white.opacity(0.18))
+                                        .foregroundColor(.white)
+                                        .cornerRadius(5)
 
                                     Text(playback.activeEngine.rawValue)
                                         .font(.system(size: 10, weight: .medium))
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.white.opacity(0.7))
+
+                                    if let timerLabel = playback.formattedSleepTimerRemaining {
+                                        Label(timerLabel, systemImage: "moon.zzz.fill")
+                                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.orange.opacity(0.35))
+                                            .foregroundColor(.yellow)
+                                            .cornerRadius(5)
+                                    }
                                 }
                             }
 
                             Spacer()
 
                             Button {
-                                showLyrics.toggle()
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    showLyrics.toggle()
+                                }
                             } label: {
                                 Image(systemName: showLyrics ? "quote.bubble.fill" : "quote.bubble")
                                     .font(.title3)
-                                    .foregroundColor(showLyrics ? .accentColor : .primary)
-                                    .padding(8)
+                                    .foregroundColor(showLyrics ? .yellow : .white)
+                                    .frame(width: 36, height: 36)
                             }
                         }
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 14)
 
-                        // 中间主区域：封面或同步歌词
+                        // 中间主区域：大封面（支持左右滑切歌）或 同步歌词
                         if showLyrics {
-                            lyricsSection
+                            lyricsSection(for: track)
                         } else {
                             ArtworkView(
                                 source: .track(image: track.image, albumhash: track.albumhash, trackhash: track.trackhash, size: "large"),
-                                cornerRadius: 16
+                                cornerRadius: 18
                             )
                             .aspectRatio(1, contentMode: .fit)
-                            .shadow(color: Color.black.opacity(0.25), radius: 18, x: 0, y: 10)
-                            .padding(.horizontal, 28)
-                            .frame(maxHeight: 340)
+                            .scaleEffect(playback.isPlaying ? 1.0 : 0.94)
+                            .offset(x: artworkDragOffset)
+                            .shadow(color: Color.black.opacity(0.45), radius: 24, x: 0, y: 12)
+                            .padding(.horizontal, 26)
+                            .frame(maxHeight: 330)
+                            .animation(.spring(response: 0.35, dampingFraction: 0.78), value: playback.isPlaying)
+                            .gesture(
+                                DragGesture(minimumDistance: 20)
+                                    .onChanged { value in
+                                        if abs(value.translation.width) > abs(value.translation.height) {
+                                            artworkDragOffset = value.translation.width * 0.45
+                                        }
+                                    }
+                                    .onEnded { value in
+                                        let dx = value.translation.width
+                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                            artworkDragOffset = 0
+                                        }
+                                        if dx < -60 {
+                                            triggerLightHaptic()
+                                            playback.playNext(userInitiated: true)
+                                        } else if dx > 60 {
+                                            triggerLightHaptic()
+                                            playback.playPrevious()
+                                        }
+                                    }
+                            )
                         }
 
                         // 曲目信息 + 收藏按钮
                         HStack(alignment: .center) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(track.title)
-                                    .font(.title3)
-                                    .bold()
+                                    .font(.title3.bold())
+                                    .foregroundColor(.white)
                                     .lineLimit(1)
                                 Text(track.artistNames)
                                     .font(.subheadline)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.white.opacity(0.78))
                                     .lineLimit(1)
                             }
 
                             Spacer()
 
                             Button {
+                                triggerLightHaptic()
                                 Task { await playback.toggleFavoriteForCurrentTrack() }
                             } label: {
                                 Image(systemName: track.isFavorite ? "heart.fill" : "heart")
                                     .font(.title2)
-                                    .foregroundColor(track.isFavorite ? .red : .secondary)
+                                    .foregroundColor(track.isFavorite ? .pink : .white.opacity(0.8))
+                                    .frame(width: 40, height: 40)
                             }
                         }
                         .padding(.horizontal, 24)
@@ -110,7 +179,7 @@ struct FullPlayerView: View {
                         if let err = playback.playbackError {
                             Text(err)
                                 .font(.caption)
-                                .foregroundColor(.red)
+                                .foregroundColor(.orange)
                                 .lineLimit(2)
                                 .padding(.horizontal, 24)
                         }
@@ -138,22 +207,22 @@ struct FullPlayerView: View {
                                     }
                                 }
                             )
-                            .accentColor(.accentColor)
+                            .accentColor(.white)
 
                             HStack {
                                 Text(Track.formatTime(isDraggingSlider ? dragValue : safeCurrent))
                                     .font(.caption.monospacedDigit())
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.white.opacity(0.75))
                                 Spacer()
                                 if playback.isBuffering {
                                     Text(progress.bufferingProgress > 0 ? "解码缓冲 \(Int(progress.bufferingProgress * 100))%" : "缓冲中...")
                                         .font(.caption2)
-                                        .foregroundColor(.accentColor)
+                                        .foregroundColor(.white.opacity(0.9))
                                     Spacer()
                                 }
                                 Text(Track.formatTime(safeDuration))
                                     .font(.caption.monospacedDigit())
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.white.opacity(0.75))
                             }
                         }
                         .padding(.horizontal, 24)
@@ -161,60 +230,79 @@ struct FullPlayerView: View {
                         // 主播放控制
                         HStack(spacing: 28) {
                             Button {
+                                triggerLightHaptic()
                                 playback.isShuffleEnabled.toggle()
                             } label: {
                                 Image(systemName: "shuffle")
                                     .font(.title3)
-                                    .foregroundColor(playback.isShuffleEnabled ? .accentColor : .secondary)
+                                    .foregroundColor(playback.isShuffleEnabled ? .yellow : .white.opacity(0.72))
                             }
 
                             Button {
+                                triggerLightHaptic()
                                 playback.playPrevious()
                             } label: {
                                 Image(systemName: "backward.fill")
                                     .font(.title)
-                                    .foregroundColor(.primary)
+                                    .foregroundColor(.white)
                             }
 
                             Button {
+                                triggerLightHaptic()
                                 playback.togglePlayPause()
                             } label: {
                                 ZStack {
                                     Circle()
-                                        .fill(Color.accentColor)
+                                        .fill(Color.white)
                                         .frame(width: 66, height: 66)
+                                        .shadow(color: Color.black.opacity(0.25), radius: 10, x: 0, y: 4)
                                     if playback.isBuffering {
                                         ProgressView()
-                                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                            .progressViewStyle(CircularProgressViewStyle(tint: .black))
                                     } else {
                                         Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
                                             .font(.title)
-                                            .foregroundColor(.white)
+                                            .foregroundColor(.black)
                                     }
                                 }
                             }
 
                             Button {
+                                triggerLightHaptic()
                                 playback.playNext(userInitiated: true)
                             } label: {
                                 Image(systemName: "forward.fill")
                                     .font(.title)
-                                    .foregroundColor(.primary)
+                                    .foregroundColor(.white)
                             }
 
                             Button {
+                                triggerLightHaptic()
                                 playback.repeatMode = playback.repeatMode.next
                             } label: {
                                 Image(systemName: playback.repeatMode.iconName)
                                     .font(.title3)
-                                    .foregroundColor(playback.repeatMode == .off ? .secondary : .accentColor)
+                                    .foregroundColor(playback.repeatMode == .off ? .white.opacity(0.72) : .yellow)
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 2)
 
-                        // 底部辅助按钮（下载、加歌单、队列）
-                        HStack(spacing: 42) {
+                        // 底部辅助工具栏（AirPlay、下载、睡眠定时、加歌单、队列）
+                        HStack {
+                            VStack(spacing: 3) {
+                                AirPlayRoutePickerView(tintColor: UIColor.white.withAlphaComponent(0.85), activeTintColor: .systemYellow)
+                                    .frame(width: 28, height: 26)
+                                Text("输出")
+                                    .font(.caption2)
+                                    .foregroundColor(.white.opacity(0.75))
+                            }
+                            .frame(maxWidth: .infinity)
+
                             downloadButton(for: track)
+                                .frame(maxWidth: .infinity)
+
+                            sleepTimerMenu
+                                .frame(maxWidth: .infinity)
 
                             Button {
                                 showAddToPlaylist = true
@@ -225,8 +313,9 @@ struct FullPlayerView: View {
                                     Text("歌单")
                                         .font(.caption2)
                                 }
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.white.opacity(0.82))
                             }
+                            .frame(maxWidth: .infinity)
 
                             Button {
                                 showQueue = true
@@ -234,12 +323,14 @@ struct FullPlayerView: View {
                                 VStack(spacing: 4) {
                                     Image(systemName: "list.bullet")
                                         .font(.title3)
-                                    Text("队列 (\(playback.queue.count))")
+                                    Text("队列(\(playback.queue.count))")
                                         .font(.caption2)
                                 }
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.white.opacity(0.82))
                             }
+                            .frame(maxWidth: .infinity)
                         }
+                        .padding(.horizontal, 12)
                         .padding(.bottom, 16)
                     }
                     .onChange(of: track.id) { _ in
@@ -247,7 +338,7 @@ struct FullPlayerView: View {
                         dragValue = 0
                     }
                     .sheet(isPresented: $showQueue) {
-                        QueueSheetView()
+                        QueueSheetView(playlistVM: playlistVM)
                     }
                     .sheet(isPresented: $showAddToPlaylist) {
                         AddToPlaylistSheet(
@@ -259,12 +350,102 @@ struct FullPlayerView: View {
                     }
                 } else {
                     Text("当前无正在播放的歌曲")
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.white.opacity(0.75))
                 }
             }
             .navigationBarHidden(true)
         }
         .navigationViewStyle(.stack)
+        .preferredColorScheme(.dark)
+    }
+
+    // MARK: - 动态沉浸式封面模糊背景
+
+    private var immersiveBackground: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.09, green: 0.10, blue: 0.18),
+                    Color(red: 0.04, green: 0.04, blue: 0.08)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+
+            if let art = playback.currentArtworkImage {
+                Image(uiImage: art)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .blur(radius: 58, opaque: true)
+                    .scaleEffect(1.25)
+                    .opacity(0.62)
+                    .ignoresSafeArea()
+                    .animation(.easeInOut(duration: 0.6), value: playback.currentTrack?.trackhash)
+            }
+
+            // 暗色层次渐变遮罩，保证高亮度封面下文字依然清晰锐利
+            LinearGradient(
+                colors: [
+                    Color.black.opacity(0.32),
+                    Color.black.opacity(0.45),
+                    Color.black.opacity(0.78)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        }
+    }
+
+    // MARK: - 睡眠定时器菜单
+
+    private var sleepTimerMenu: some View {
+        Menu {
+            Button {
+                playback.setSleepTimer(.minutes(15))
+            } label: {
+                Label("15 分钟后停止", systemImage: playback.sleepTimerOption == .minutes(15) ? "checkmark" : "timer")
+            }
+            Button {
+                playback.setSleepTimer(.minutes(30))
+            } label: {
+                Label("30 分钟后停止", systemImage: playback.sleepTimerOption == .minutes(30) ? "checkmark" : "timer")
+            }
+            Button {
+                playback.setSleepTimer(.minutes(45))
+            } label: {
+                Label("45 分钟后停止", systemImage: playback.sleepTimerOption == .minutes(45) ? "checkmark" : "timer")
+            }
+            Button {
+                playback.setSleepTimer(.minutes(60))
+            } label: {
+                Label("60 分钟后停止", systemImage: playback.sleepTimerOption == .minutes(60) ? "checkmark" : "timer")
+            }
+            Button {
+                playback.setSleepTimer(.afterCurrentTrack)
+            } label: {
+                Label("播完当前歌曲后停止", systemImage: playback.sleepTimerOption == .afterCurrentTrack ? "checkmark" : "music.note")
+            }
+            if playback.sleepTimerOption != .off {
+                Divider()
+                Button(role: .destructive) {
+                    playback.setSleepTimer(.off)
+                } label: {
+                    Label("取消定时关闭", systemImage: "xmark.circle")
+                }
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: playback.sleepTimerOption == .off ? "moon.zzz" : "moon.zzz.fill")
+                    .font(.title3)
+                Text(playback.formattedSleepTimerRemaining ?? "定时")
+                    .font(.caption2.monospacedDigit())
+                    .lineLimit(1)
+            }
+            .foregroundColor(playback.sleepTimerOption == .off ? .white.opacity(0.82) : .yellow)
+        }
     }
 
     @ViewBuilder
@@ -289,41 +470,109 @@ struct FullPlayerView: View {
                 case .downloading(let pct):
                     Image(systemName: "arrow.down.circle")
                         .font(.title3)
-                        .foregroundColor(.accentColor)
+                        .foregroundColor(.yellow)
                     Text("\(Int(pct * 100))%")
                         .font(.caption2.monospacedDigit())
-                        .foregroundColor(.accentColor)
+                        .foregroundColor(.yellow)
                 default:
                     Image(systemName: "arrow.down.circle")
                         .font(.title3)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.white.opacity(0.82))
                     Text(cache.isCachedInStream(track: track) ? "已缓存" : "下载")
                         .font(.caption2)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.white.opacity(0.82))
                 }
             }
         }
     }
 
-    private var lyricsSection: some View {
-        Group {
+    // MARK: - 歌词区（支持在线插件搜词 + 字号切换 + 点击跳进度）
+
+    private var activeLyricFont: Font {
+        switch lyricsFontScale {
+        case 0: return .headline.bold()
+        case 2: return .title2.bold()
+        default: return .title3.bold()
+        }
+    }
+
+    private var normalLyricFont: Font {
+        switch lyricsFontScale {
+        case 0: return .subheadline
+        case 2: return .title3
+        default: return .body
+        }
+    }
+
+    private func lyricsSection(for track: Track) -> some View {
+        VStack(spacing: 8) {
+            // 歌词顶部小工具栏：在线搜词 & 字号切换
+            HStack(spacing: 12) {
+                Button {
+                    Task { await playback.searchOnlineLyricsForCurrentTrack() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if playback.isSearchingOnlineLyrics {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                .scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.caption)
+                        }
+                        Text(playback.isSearchingOnlineLyrics ? "搜词中..." : "在线搜词")
+                            .font(.caption.bold())
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.16))
+                    .foregroundColor(.white)
+                    .clipShape(Capsule())
+                }
+                .disabled(playback.isSearchingOnlineLyrics)
+
+                Spacer()
+
+                if let tip = playback.lyricsSearchFeedback {
+                    Text(tip)
+                        .font(.caption2)
+                        .foregroundColor(.yellow)
+                        .lineLimit(1)
+                }
+
+                Button {
+                    lyricsFontScale = (lyricsFontScale + 1) % 3
+                } label: {
+                    Text(lyricsFontScale == 0 ? "A-" : (lyricsFontScale == 2 ? "A+" : "A"))
+                        .font(.caption.bold())
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.16))
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 24)
+
             if playback.isLoadingLyrics {
                 VStack {
                     Spacer()
                     ProgressView("正在加载歌词...")
+                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        .foregroundColor(.white.opacity(0.8))
                     Spacer()
                 }
             } else if let lyrics = playback.lyrics, !lyrics.lines.isEmpty {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        LazyVStack(alignment: .center, spacing: 14) {
+                        LazyVStack(alignment: .center, spacing: 15) {
                             ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { idx, line in
                                 let isActive = progress.currentLyricIndex == idx
                                 Text(line.text.isEmpty ? "···" : line.text)
-                                    .font(isActive ? .title3.bold() : .body)
-                                    .foregroundColor(isActive ? .accentColor : .secondary)
+                                    .font(isActive ? activeLyricFont : normalLyricFont)
+                                    .foregroundColor(isActive ? .white : .white.opacity(0.45))
                                     .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 20)
+                                    .padding(.horizontal, 22)
                                     .id(idx)
                                     .onTapGesture {
                                         if let t = line.timeSeconds {
@@ -332,28 +581,45 @@ struct FullPlayerView: View {
                                     }
                             }
                         }
-                        .padding(.vertical, 40)
+                        .padding(.vertical, 36)
                     }
                     .onChange(of: progress.currentLyricIndex) { newIdx in
                         if let idx = newIdx {
-                            withAnimation(.easeInOut(duration: 0.25)) {
+                            withAnimation(.easeInOut(duration: 0.28)) {
                                 proxy.scrollTo(idx, anchor: .center)
                             }
                         }
                     }
                 }
             } else {
-                VStack(spacing: 8) {
+                VStack(spacing: 12) {
                     Spacer()
                     Image(systemName: "text.quote")
                         .font(.largeTitle)
-                        .foregroundColor(.secondary)
-                    Text("暂无歌词")
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.white.opacity(0.5))
+                    Text("本地暂无歌词")
+                        .foregroundColor(.white.opacity(0.75))
+                    Button {
+                        Task { await playback.searchOnlineLyricsForCurrentTrack() }
+                    } label: {
+                        Label("通过 Swing Music 插件在线搜索歌词", systemImage: "magnifyingglass")
+                            .font(.subheadline.bold())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.2))
+                            .foregroundColor(.white)
+                            .clipShape(Capsule())
+                    }
+                    .disabled(playback.isSearchingOnlineLyrics)
                     Spacer()
                 }
             }
         }
-        .frame(maxHeight: 340)
+        .frame(maxHeight: 330)
+    }
+
+    private func triggerLightHaptic() {
+        let gen = UIImpactFeedbackGenerator(style: .light)
+        gen.impactOccurred()
     }
 }

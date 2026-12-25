@@ -597,13 +597,70 @@ final class APIClient {
         )
     }
 
-    // MARK: - 7. 歌词 & 播放记录上报
+    // MARK: - 7. 歌词、在线搜词插件 & 听歌统计排行榜
 
     func fetchLyrics(trackhash: String, filepath: String) async throws -> LyricsResponse {
         try await request(
             path: "/lyrics",
             method: "POST",
             jsonBody: ["trackhash": trackhash, "filepath": filepath]
+        )
+    }
+
+    /// 调用 Swing Music v3 内置歌词插件在线搜索同步歌词（成功后服务端会自动落盘 .lrc）
+    func searchOnlineLyrics(track: Track) async throws -> LyricsResponse {
+        try await request(
+            path: "/plugins/lyrics/search",
+            method: "POST",
+            jsonBody: [
+                "trackhash": track.trackhash,
+                "title": track.title,
+                "artist": track.artists.first?.name ?? track.artistNames,
+                "album": track.album,
+                "filepath": track.filepath
+            ]
+        )
+    }
+
+    /// 获取听歌概览统计（本周热歌、播放次数、听歌时长、收藏数、总曲库）
+    func fetchStats() async throws -> StatsOverviewResponse {
+        try await request(path: "/logger/stats", method: "GET")
+    }
+
+    /// 获取热门歌曲排行榜（duration: week | month | year | alltime, orderBy: playduration | playcount）
+    func fetchTopTracks(duration: String = "month", limit: Int = 30, orderBy: String = "playduration") async throws -> TopTracksResponse {
+        try await request(
+            path: "/logger/top-tracks",
+            method: "GET",
+            queryItems: [
+                URLQueryItem(name: "duration", value: duration),
+                URLQueryItem(name: "limit", value: "\(limit)"),
+                URLQueryItem(name: "order_by", value: orderBy)
+            ]
+        )
+    }
+
+    func fetchTopArtists(duration: String = "month", limit: Int = 20, orderBy: String = "playduration") async throws -> TopArtistsResponse {
+        try await request(
+            path: "/logger/top-artists",
+            method: "GET",
+            queryItems: [
+                URLQueryItem(name: "duration", value: duration),
+                URLQueryItem(name: "limit", value: "\(limit)"),
+                URLQueryItem(name: "order_by", value: orderBy)
+            ]
+        )
+    }
+
+    func fetchTopAlbums(duration: String = "month", limit: Int = 20, orderBy: String = "playduration") async throws -> TopAlbumsResponse {
+        try await request(
+            path: "/logger/top-albums",
+            method: "GET",
+            queryItems: [
+                URLQueryItem(name: "duration", value: duration),
+                URLQueryItem(name: "limit", value: "\(limit)"),
+                URLQueryItem(name: "order_by", value: orderBy)
+            ]
         )
     }
 

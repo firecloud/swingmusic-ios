@@ -690,17 +690,125 @@ struct LyricsResponse: Decodable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         copyright = try? c.decodeIfPresent(String.self, forKey: .copyright)
-        synced = (try? c.decodeIfPresent(Bool.self, forKey: .synced)) ?? false
+        let explicitSynced = try? c.decodeIfPresent(Bool.self, forKey: .synced)
 
-        if synced, let syncedItems = try? c.decode([SyncedLyricDTO].self, forKey: .lyrics) {
-            // Swing Music v3 返回的 time 单位是毫秒
+        // 同时兼容 /lyrics（含 synced 字段）与 /plugins/lyrics/search（直接返回同步数组不含 synced 字段）
+        if let syncedItems = try? c.decode([SyncedLyricDTO].self, forKey: .lyrics), !syncedItems.isEmpty {
+            synced = explicitSynced ?? true
             lines = syncedItems
                 .map { LyricLine(timeSeconds: max(0, $0.time / 1000.0), text: $0.text) }
                 .sorted { ($0.timeSeconds ?? 0) < ($1.timeSeconds ?? 0) }
         } else if let plainItems = try? c.decode([String].self, forKey: .lyrics) {
+            synced = false
             lines = plainItems.map { LyricLine(timeSeconds: nil, text: $0) }
         } else {
+            synced = false
             lines = []
         }
+    }
+}
+
+// MARK: - 听歌统计与排行榜 Stats & Charts（对齐 Swing Music v3.0.0 scrobble/__init__.py）
+
+struct StatItem: Decodable, Identifiable, Hashable {
+    var id: String { cssclass }
+    let cssclass: String
+    let text: String
+    let value: String
+    let image: String?
+
+    enum CodingKeys: String, CodingKey {
+        case cssclass, text, value, image
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cssclass = (try? c.decodeIfPresent(String.self, forKey: .cssclass)) ?? UUID().uuidString
+        text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        if let strVal = try? c.decode(String.self, forKey: .value) {
+            value = strVal
+        } else if let intVal = try? c.decode(Int.self, forKey: .value) {
+            value = "\(intVal)"
+        } else {
+            value = "—"
+        }
+        image = try? c.decodeIfPresent(String.self, forKey: .image)
+    }
+}
+
+struct StatsOverviewResponse: Decodable {
+    let stats: [StatItem]
+    let dates: String
+
+    enum CodingKeys: String, CodingKey {
+        case stats, dates
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stats = (try? c.decodeIfPresent([StatItem].self, forKey: .stats)) ?? []
+        dates = (try? c.decodeIfPresent(String.self, forKey: .dates)) ?? ""
+    }
+}
+
+struct ScrobbleSummary: Decodable {
+    let text: String
+    let trend: String
+    let dates: String
+
+    enum CodingKeys: String, CodingKey {
+        case text, trend, dates
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        trend = (try? c.decodeIfPresent(String.self, forKey: .trend)) ?? "stable"
+        dates = (try? c.decodeIfPresent(String.self, forKey: .dates)) ?? ""
+    }
+}
+
+struct TopTracksResponse: Decodable {
+    let tracks: [Track]
+    let scrobbles: ScrobbleSummary?
+
+    enum CodingKeys: String, CodingKey {
+        case tracks, scrobbles
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tracks = (try? c.decodeIfPresent([Track].self, forKey: .tracks)) ?? []
+        scrobbles = try? c.decodeIfPresent(ScrobbleSummary.self, forKey: .scrobbles)
+    }
+}
+
+struct TopArtistsResponse: Decodable {
+    let artists: [Artist]
+    let scrobbles: ScrobbleSummary?
+
+    enum CodingKeys: String, CodingKey {
+        case artists, scrobbles
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        artists = (try? c.decodeIfPresent([Artist].self, forKey: .artists)) ?? []
+        scrobbles = try? c.decodeIfPresent(ScrobbleSummary.self, forKey: .scrobbles)
+    }
+}
+
+struct TopAlbumsResponse: Decodable {
+    let albums: [Album]
+    let scrobbles: ScrobbleSummary?
+
+    enum CodingKeys: String, CodingKey {
+        case albums, scrobbles
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        albums = (try? c.decodeIfPresent([Album].self, forKey: .albums)) ?? []
+        scrobbles = try? c.decodeIfPresent(ScrobbleSummary.self, forKey: .scrobbles)
     }
 }

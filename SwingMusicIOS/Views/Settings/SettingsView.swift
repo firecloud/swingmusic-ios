@@ -127,10 +127,11 @@ struct SettingsView: View {
             // MARK: - 播放与缓存策略
             Section(
                 header: Text("播放与缓存策略"),
-                footer: Text("开启边听边存后，在线播放的歌曲（含 OGG / Opus / FLAC）会自动缓存到本地，二次播放零流量且断网可听。")
+                footer: Text("开启“仅 Wi-Fi 自动缓存”后，出门用 4G/5G 公网听无损 FLAC 不会自动后台预缓存整首文件，有效保护移动流量；已离线或已缓存歌曲仍可直接本地播放。")
             ) {
                 Toggle("边听边存（自动缓存播放过的歌曲）", isOn: $cache.cacheWhileStreaming)
                 Toggle("后台预缓存队列下一首", isOn: $cache.preloadNextTrack)
+                Toggle("仅在 Wi-Fi 下自动缓存与预缓存", isOn: $cache.cacheOnWiFiOnly)
 
                 Picker("边听边存容量上限", selection: $cache.maxStreamCacheMB) {
                     ForEach(cacheLimitsMB, id: \.self) { mb in
@@ -183,7 +184,7 @@ struct SettingsView: View {
                 HStack {
                     Text("目标系统")
                     Spacer()
-                    Text("iOS 15.0+ (TrollStore 适配 · v1.2.0)")
+                    Text("iOS 15.0+ (TrollStore 适配 · v1.3.0)")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

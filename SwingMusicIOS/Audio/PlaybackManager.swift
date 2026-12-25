@@ -28,6 +28,32 @@ enum ActiveEngineKind: String {
     case sfbAudioEngine = "SFBAudioEngine"
 }
 
+/// 睡眠定时关闭选项
+enum SleepTimerOption: Equatable {
+    case off
+    case afterCurrentTrack
+    case minutes(Int)
+
+    var displayLabel: String {
+        switch self {
+        case .off: return "关闭"
+        case .afterCurrentTrack: return "播完当前歌曲"
+        case .minutes(let m): return "\(m) 分钟后"
+        }
+    }
+}
+
+/// 断点续播快照模型（持久化到 Application Support，重启 App 自动恢复队列与进度）
+private struct PlaybackSnapshot: Codable {
+    let queue: [Track]
+    let currentIndex: Int
+    let currentTime: Double
+    let duration: Double
+    let repeatModeRaw: Int
+    let isShuffleEnabled: Bool
+    let playSourceTag: String
+}
+
 /// 高频播放进度与歌词状态（与 PlaybackManager 彻底分离）
 /// 仅由 MiniPlayerBar 进度条和 FullPlayerView 订阅，避免每秒 4 次的进度跳动触发全 App 列表重绘卡顿！
 @MainActor
@@ -73,8 +99,17 @@ final class PlaybackManager: ObservableObject {
 
     @Published private(set) var lyrics: LyricsResponse?
     @Published private(set) var isLoadingLyrics: Bool = false
+    @Published private(set) var isSearchingOnlineLyrics: Bool = false
+    @Published var lyricsSearchFeedback: String?
+
+    /// 睡眠定时器状态
+    @Published private(set) var sleepTimerOption: SleepTimerOption = .off
+    @Published private(set) var sleepTimerRemainingSeconds: Int?
 
     @Published var showFullPlayer: Bool = false
+
+    /// 缓存当前高亮封面，供全屏沉浸式模糊背景与锁屏共用
+    @Published private(set) var currentArtworkImage: UIImage?
 
     /// 便捷访问当前进度与时长（透传自独立的 PlaybackProgressStore）
     var currentTime: Double {
@@ -133,13 +168,26 @@ final class PlaybackManager: ObservableObject {
 
     private var playSourceTag: String = "tr:ios"
     private var hasReportedScrobbleForCurrent = false
-    private var currentArtworkImage: UIImage?
+
+    /// 断点续播待机恢复状态：重启后仅恢复队列与进度，用户点播放时无缝跳转至上次秒数
+    private var hasLoadedMediaForCurrentTrack = false
+    private var pendingSeekTimeAfterLoad: Double?
+    private var lastSnapshotSaveDate: Date = .distantPast
+    private var sleepCountdownTimer: Timer?
+
+    private var snapshotFileURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        try? FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
+        return appSupport.appendingPathComponent("playback_snapshot.json")
+    }
 
     private init() {
         configureAudioSession()
         configureRemoteCommands()
         installAVPlayerPeriodicObserver()
         observeAudioSessionNotifications()
+        observeAppLifecycleForSnapshot()
+        restorePlaybackSnapshot()
     }
 
     private func getOrCreateSFBAdapter() -> SFBAudioEngineAdapter {
@@ -190,6 +238,7 @@ final class PlaybackManager: ObservableObject {
                 if sec.isFinite && sec >= 0 {
                     self.progress.currentTime = sec
                     self.updateCurrentLyricIndex()
+                    self.savePlaybackSnapshotThrottled()
                 }
                 let dur = item.duration.seconds
                 if dur.isFinite && dur > 0 && abs(self.progress.duration - dur) > 0.5 {
@@ -247,6 +296,175 @@ final class PlaybackManager: ObservableObject {
             Task { @MainActor in
                 self?.pause()
             }
+        }
+    }
+
+    private func observeAppLifecycleForSnapshot() {
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.savePlaybackSnapshot(force: true)
+            }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.savePlaybackSnapshot(force: true)
+            }
+        }
+    }
+
+    // MARK: - 断点续播快照持久化
+
+    private func savePlaybackSnapshotThrottled() {
+        if Date().timeIntervalSince(lastSnapshotSaveDate) >= 12 {
+            savePlaybackSnapshot(force: false)
+        }
+    }
+
+    func savePlaybackSnapshot(force: Bool = false) {
+        lastSnapshotSaveDate = Date()
+        guard !queue.isEmpty, currentIndex >= 0, currentIndex < queue.count else {
+            if force {
+                try? FileManager.default.removeItem(at: snapshotFileURL)
+            }
+            return
+        }
+
+        // 限制持久化前 500 首（以当前索引附近截断），兼顾速度与体验
+        let maxCount = 500
+        let savedQueue: [Track]
+        let savedIndex: Int
+        if queue.count <= maxCount {
+            savedQueue = queue
+            savedIndex = currentIndex
+        } else {
+            let start = max(0, min(currentIndex - 100, queue.count - maxCount))
+            savedQueue = Array(queue[start..<(start + maxCount)])
+            savedIndex = currentIndex - start
+        }
+
+        let snapshot = PlaybackSnapshot(
+            queue: savedQueue,
+            currentIndex: savedIndex,
+            currentTime: progress.currentTime,
+            duration: progress.duration,
+            repeatModeRaw: repeatMode.rawValue,
+            isShuffleEnabled: isShuffleEnabled,
+            playSourceTag: playSourceTag
+        )
+        let targetURL = snapshotFileURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
+        }
+    }
+
+    private func restorePlaybackSnapshot() {
+        guard let data = try? Data(contentsOf: snapshotFileURL),
+              let snapshot = try? JSONDecoder().decode(PlaybackSnapshot.self, from: data),
+              !snapshot.queue.isEmpty,
+              snapshot.currentIndex >= 0,
+              snapshot.currentIndex < snapshot.queue.count else {
+            return
+        }
+
+        queue = snapshot.queue
+        currentIndex = snapshot.currentIndex
+        repeatMode = RepeatMode(rawValue: snapshot.repeatModeRaw) ?? .off
+        isShuffleEnabled = snapshot.isShuffleEnabled
+        playSourceTag = snapshot.playSourceTag
+
+        let track = queue[currentIndex]
+        progress.duration = max(snapshot.duration, Double(max(track.duration, 1)))
+        progress.currentTime = min(max(0, snapshot.currentTime), progress.duration)
+        hasLoadedMediaForCurrentTrack = false
+        pendingSeekTimeAfterLoad = snapshot.currentTime > 1.0 ? snapshot.currentTime : nil
+        isPlaying = false
+
+        // 预加载封面与歌词，让迷你播放器启动即显示完整信息
+        loadArtworkAndLyrics(for: track, loadID: currentLoadID)
+        updateNowPlayingMetadata(for: track, artwork: nil)
+    }
+
+    // MARK: - 睡眠定时关闭（Sleep Timer）
+
+    func setSleepTimer(_ option: SleepTimerOption) {
+        sleepCountdownTimer?.invalidate()
+        sleepCountdownTimer = nil
+        sleepTimerOption = option
+
+        switch option {
+        case .off:
+            sleepTimerRemainingSeconds = nil
+        case .afterCurrentTrack:
+            sleepTimerRemainingSeconds = nil
+        case .minutes(let mins):
+            let totalSec = max(60, mins * 60)
+            sleepTimerRemainingSeconds = totalSec
+            sleepCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    guard let remain = self.sleepTimerRemainingSeconds else {
+                        self.setSleepTimer(.off)
+                        return
+                    }
+                    if remain <= 1 {
+                        self.pause()
+                        self.setSleepTimer(.off)
+                    } else {
+                        self.sleepTimerRemainingSeconds = remain - 1
+                    }
+                }
+            }
+        }
+    }
+
+    var formattedSleepTimerRemaining: String? {
+        switch sleepTimerOption {
+        case .off:
+            return nil
+        case .afterCurrentTrack:
+            return "本曲后停"
+        case .minutes:
+            guard let sec = sleepTimerRemainingSeconds else { return nil }
+            let m = sec / 60
+            let s = sec % 60
+            return String(format: "%02d:%02d", m, s)
+        }
+    }
+
+    // MARK: - 在线歌词插件搜索
+
+    func searchOnlineLyricsForCurrentTrack() async {
+        guard let track = currentTrack else { return }
+        let loadID = currentLoadID
+        isSearchingOnlineLyrics = true
+        lyricsSearchFeedback = nil
+        defer { isSearchingOnlineLyrics = false }
+
+        do {
+            let fetched = try await APIClient.shared.searchOnlineLyrics(track: track)
+            guard currentLoadID == loadID else { return }
+            if !fetched.lines.isEmpty {
+                AudioCacheManager.shared.saveLyricsCache(fetched, for: track.trackhash)
+                lyrics = fetched
+                updateCurrentLyricIndex()
+                lyricsSearchFeedback = "已在线匹配歌词并同步保存"
+            } else {
+                lyricsSearchFeedback = "未找到匹配歌词"
+            }
+        } catch {
+            guard currentLoadID == loadID else { return }
+            lyricsSearchFeedback = "在线搜词失败：\(error.localizedDescription)"
         }
     }
 
@@ -372,9 +590,12 @@ final class PlaybackManager: ObservableObject {
         stopAll()
         queue.removeAll()
         currentIndex = -1
+        hasLoadedMediaForCurrentTrack = false
+        pendingSeekTimeAfterLoad = nil
         lyrics = nil
         currentLyricIndex = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        savePlaybackSnapshot(force: true)
     }
 
     func togglePlayPause() {
@@ -394,10 +615,17 @@ final class PlaybackManager: ObservableObject {
         }
         isPlaying = false
         updateNowPlayingPlaybackState()
+        savePlaybackSnapshot(force: false)
     }
 
     func resume() {
         guard currentTrack != nil else { return }
+        // 若是刚从断点续播快照恢复但尚未加载媒体，点击播放时无缝载入并跳转到上次秒数
+        if !hasLoadedMediaForCurrentTrack {
+            let seekTarget = pendingSeekTimeAfterLoad ?? (progress.currentTime > 1.0 ? progress.currentTime : nil)
+            startPlayingCurrentTrack(initialSeekTime: seekTarget)
+            return
+        }
         try? AVAudioSession.sharedInstance().setActive(true)
         switch activeEngine {
         case .avPlayer:
@@ -536,13 +764,16 @@ final class PlaybackManager: ObservableObject {
         bufferingProgress = 0
     }
 
-    private func startPlayingCurrentTrack() {
+    private func startPlayingCurrentTrack(initialSeekTime: Double? = nil) {
         guard let track = currentTrack else { return }
         stopAll()
 
         let loadID = currentLoadID
+        hasLoadedMediaForCurrentTrack = true
+        pendingSeekTimeAfterLoad = initialSeekTime
         playbackError = nil
-        currentTime = 0
+        lyricsSearchFeedback = nil
+        currentTime = initialSeekTime ?? 0
         duration = Double(max(track.duration, 1))
         isBuffering = true
         bufferingProgress = 0
@@ -553,6 +784,7 @@ final class PlaybackManager: ObservableObject {
         updateNowPlayingMetadata(for: track, artwork: nil)
         loadArtworkAndLyrics(for: track, loadID: loadID)
         preloadUpcomingTrack()
+        savePlaybackSnapshot(force: false)
 
         let ext = track.fileExtension
         let needsSFB = Self.sfbPreferredExtensions.contains(ext)
@@ -609,10 +841,11 @@ final class PlaybackManager: ObservableObject {
         }
 
         activeEngine = .avPlayer
+        let allowCache = AudioCacheManager.shared.shouldAutoCache(isOnWiFi: EndpointRouter.shared.isOnWiFi)
         let loader = CachingResourceLoaderDelegate(
             track: track,
             originalURL: remoteURL,
-            cacheEnabled: AudioCacheManager.shared.cacheWhileStreaming
+            cacheEnabled: allowCache
         )
         resourceLoaderDelegate = loader
 
@@ -635,6 +868,10 @@ final class PlaybackManager: ObservableObject {
                     let dur = observedItem.duration.seconds
                     if dur.isFinite && dur > 0 {
                         self.duration = dur
+                    }
+                    if let pendingSeek = self.pendingSeekTimeAfterLoad, pendingSeek > 0.5 {
+                        self.pendingSeekTimeAfterLoad = nil
+                        self.seek(to: pendingSeek)
                     }
                     self.updateNowPlayingPlaybackState()
                 case .failed:
@@ -709,6 +946,11 @@ final class PlaybackManager: ObservableObject {
             if total.isFinite && total > 0 {
                 duration = total
             }
+            if let pendingSeek = pendingSeekTimeAfterLoad, pendingSeek > 0.5 {
+                pendingSeekTimeAfterLoad = nil
+                adapter.seek(to: pendingSeek)
+                currentTime = pendingSeek
+            }
             startSFBProgressTimer(loadID: loadID)
             updateNowPlayingPlaybackState()
         } catch {
@@ -743,6 +985,13 @@ final class PlaybackManager: ObservableObject {
 
     private func handleTrackDidFinish() {
         reportPendingScrobbleIfNeeded()
+        // 睡眠定时器选择“播完当前歌曲后停止”
+        if sleepTimerOption == .afterCurrentTrack {
+            setSleepTimer(.off)
+            pause()
+            seek(to: 0)
+            return
+        }
         playNext(userInitiated: false)
     }
 
@@ -798,7 +1047,10 @@ final class PlaybackManager: ObservableObject {
     private func preloadUpcomingTrack() {
         let nextIdx = currentIndex + 1
         guard nextIdx >= 0, nextIdx < queue.count else { return }
-        AudioCacheManager.shared.preloadIfNeeded(track: queue[nextIdx])
+        AudioCacheManager.shared.preloadIfNeeded(
+            track: queue[nextIdx],
+            isOnWiFi: EndpointRouter.shared.isOnWiFi
+        )
     }
 
     private func updateNowPlayingMetadata(for track: Track, artwork: UIImage?) {

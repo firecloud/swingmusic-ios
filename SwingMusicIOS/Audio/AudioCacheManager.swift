@@ -21,6 +21,11 @@ final class AudioCacheManager: ObservableObject {
         didSet { UserDefaults.standard.set(preloadNextTrack, forKey: "pref_preload_next_track") }
     }
 
+    /// 仅在 Wi-Fi 下执行自动边听边存与预缓存（默认开启，避免出门 4G/5G 听无损 FLAC 消耗大量流量）
+    @Published var cacheOnWiFiOnly: Bool {
+        didSet { UserDefaults.standard.set(cacheOnWiFiOnly, forKey: "pref_cache_wifi_only") }
+    }
+
     /// 边听边存缓存上限（单位 MB，默认 1024 MB = 1 GB）
     @Published var maxStreamCacheMB: Int {
         didSet {
@@ -64,12 +69,16 @@ final class AudioCacheManager: ObservableObject {
         if UserDefaults.standard.object(forKey: "pref_preload_next_track") == nil {
             UserDefaults.standard.set(true, forKey: "pref_preload_next_track")
         }
+        if UserDefaults.standard.object(forKey: "pref_cache_wifi_only") == nil {
+            UserDefaults.standard.set(true, forKey: "pref_cache_wifi_only")
+        }
         if UserDefaults.standard.object(forKey: "pref_max_stream_cache_mb") == nil {
             UserDefaults.standard.set(1024, forKey: "pref_max_stream_cache_mb")
         }
 
         cacheWhileStreaming = UserDefaults.standard.bool(forKey: "pref_cache_while_streaming")
         preloadNextTrack = UserDefaults.standard.bool(forKey: "pref_preload_next_track")
+        cacheOnWiFiOnly = UserDefaults.standard.bool(forKey: "pref_cache_wifi_only")
         maxStreamCacheMB = max(256, UserDefaults.standard.integer(forKey: "pref_max_stream_cache_mb"))
 
         let config = URLSessionConfiguration.default
@@ -205,9 +214,16 @@ final class AudioCacheManager: ObservableObject {
         return try await task.value
     }
 
-    /// 静默预缓存下一首（避免重复下载与主线程阻塞）
-    func preloadIfNeeded(track: Track) {
-        guard preloadNextTrack, cacheWhileStreaming else { return }
+    /// 当前网络条件下是否允许自动边听边存
+    func shouldAutoCache(isOnWiFi: Bool) -> Bool {
+        guard cacheWhileStreaming else { return false }
+        if cacheOnWiFiOnly && !isOnWiFi { return false }
+        return true
+    }
+
+    /// 静默预缓存下一首（避免重复下载与主线程阻塞，遵守仅 Wi-Fi 策略）
+    func preloadIfNeeded(track: Track, isOnWiFi: Bool) {
+        guard preloadNextTrack, shouldAutoCache(isOnWiFi: isOnWiFi) else { return }
         guard localPlayableURL(for: track) == nil else { return }
 
         Task.detached(priority: .utility) { [weak self] in

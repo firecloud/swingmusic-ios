@@ -75,3 +75,19 @@
 - **美化曲目行交互**：
   - 重构 [TrackRowView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Components/TrackRowView.swift)：将右侧 `Menu` 移出外层 `Button` 避免 iOS 15 列表点击冲突，新增无损/OGG/常规分级彩色音质徽章。
 - 升级 [project.yml](file:///h:/swingmusic/project.yml) 版本号至 `1.2.0` (build 4)。
+- 已通过 GitHub Actions Run `51703252716`（commit `2494d33`）编译打包并发布 Release `v1.2.0`，本地同步保存 [SwingMusic-1.2.0-iOS15-TrollStore.ipa](file:///h:/swingmusic/dist/SwingMusic-1.2.0-iOS15-TrollStore.ipa)（3.26 MB）。
+
+## 2026-12-25 — 旗舰体验大升级（v1.3.0）
+- **全屏沉浸式播放器升级**（[FullPlayerView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Player/FullPlayerView.swift)、[MiniPlayerBar.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Player/MiniPlayerBar.swift)）：
+  - 新增当前封面动态高斯模糊渐变背景（暗黑影院质感）；
+  - 全屏大封面与底部迷你播放条均支持左右滑动手势切歌及轻触觉反馈；
+  - 集成原生 `AVRoutePickerView`（AirPlay / 蓝牙音箱一键切换输出路由）；
+  - 集成睡眠定时关闭（15/30/45/60 分钟或播完当前歌曲停止）及顶部/底部实时倒计时显示；
+  - 歌词页新增「在线搜词（Swing Music 插件）」按钮与歌词字号三档调节（A- / A / A+）。
+- **断点续播 & 仅 Wi-Fi 流量保护**（[PlaybackManager.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/PlaybackManager.swift)、[AudioCacheManager.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/AudioCacheManager.swift)、[SettingsView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Settings/SettingsView.swift)）：
+  - 播放队列、当前歌曲与进度定期及退后台时自动持久化至 `playback_snapshot.json`，杀后台重开自动恢复现场，点击播放无缝断点续播；
+  - 新增「仅在 Wi-Fi 下自动缓存与预缓存」开关（默认开启），防止出门蜂窝网络听无损 FLAC 消耗多余流量。
+- **听歌统计与排行榜 & 队列存歌单**（[StatsView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Library/StatsView.swift)、[HomeView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Home/HomeView.swift)、[QueueSheetView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Player/QueueSheetView.swift)）：
+  - 对接 `/logger/stats`、`/logger/top-tracks`、`/logger/top-artists`、`/logger/top-albums` 实现周/月/年/全部维度与时长/次数排行榜，首页顶部直达；
+  - 播放队列页新增「将当前队列保存为新歌单」功能。
+- 升级 [project.yml](file:///h:/swingmusic/project.yml) 版本号至 `1.3.0` (build 5)。

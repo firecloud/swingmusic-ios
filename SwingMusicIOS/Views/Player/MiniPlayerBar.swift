@@ -1,9 +1,12 @@
 import SwiftUI
+import UIKit
 
-/// 底部悬浮迷你播放器（独立订阅进度条，不影响主列表帧率）
+/// 底部悬浮迷你播放器（独立订阅进度条 + 支持左右滑动直接切歌）
 struct MiniPlayerBar: View {
     @ObservedObject private var playback = PlaybackManager.shared
     @ObservedObject private var progress = PlaybackProgressStore.shared
+
+    @State private var swipeOffset: CGFloat = 0
 
     var body: some View {
         if let track = playback.currentTrack {
@@ -77,8 +80,30 @@ struct MiniPlayerBar: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
             .shadow(color: Color.black.opacity(0.16), radius: 10, x: 0, y: 3)
+            .offset(x: swipeOffset)
             .padding(.horizontal, 10)
             .padding(.bottom, 4)
+            .gesture(
+                DragGesture(minimumDistance: 24)
+                    .onChanged { val in
+                        if abs(val.translation.width) > abs(val.translation.height) {
+                            swipeOffset = val.translation.width * 0.35
+                        }
+                    }
+                    .onEnded { val in
+                        let dx = val.translation.width
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                            swipeOffset = 0
+                        }
+                        if dx < -55 {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            playback.playNext(userInitiated: true)
+                        } else if dx > 55 {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            playback.playPrevious()
+                        }
+                    }
+            )
         }
     }
 }

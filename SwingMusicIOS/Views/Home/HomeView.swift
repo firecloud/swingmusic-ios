@@ -14,14 +14,14 @@ struct HomeView: View {
         NavigationView {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
-                    // 顶部快捷入口
-                    HStack(spacing: 12) {
+                    // 顶部快捷入口（离线下载 / 最近添加 / 听歌统计）
+                    HStack(spacing: 10) {
                         NavigationLink {
                             OfflineView(playlistVM: playlistVM)
                         } label: {
                             quickCard(
                                 title: "离线下载",
-                                subtitle: "\(cache.offlineRecords.count) 首歌曲",
+                                subtitle: "\(cache.offlineRecords.count) 首",
                                 icon: "arrow.down.circle.fill",
                                 color: .green
                             )
@@ -38,9 +38,21 @@ struct HomeView: View {
                         } label: {
                             quickCard(
                                 title: "最近添加",
-                                subtitle: "新入库曲目",
+                                subtitle: "新入库",
                                 icon: "sparkles",
                                 color: .orange
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink {
+                            StatsView(playlistVM: playlistVM)
+                        } label: {
+                            quickCard(
+                                title: "听歌统计",
+                                subtitle: "排行榜",
+                                icon: "chart.bar.fill",
+                                color: .indigo
                             )
                         }
                         .buttonStyle(.plain)
@@ -124,22 +136,23 @@ struct HomeView: View {
     }
 
     private func quickCard(title: String, subtitle: String, icon: String, color: Color) -> some View {
-        HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             Image(systemName: icon)
-                .font(.title2)
+                .font(.title3)
                 .foregroundColor(color)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.subheadline)
-                    .bold()
+                    .font(.subheadline.bold())
                     .foregroundColor(.primary)
+                    .lineLimit(1)
                 Text(subtitle)
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundColor(.secondary)
+                    .lineLimit(1)
             }
-            Spacer()
         }
-        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
         .background(Color(UIColor.secondarySystemBackground))
         .cornerRadius(12)
     }
