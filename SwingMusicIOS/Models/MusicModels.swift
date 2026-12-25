@@ -20,7 +20,8 @@ struct ArtistBrief: Codable, Hashable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "未知艺人"
+        let rawName = try container.decodeIfPresent(String.self, forKey: .name) ?? "未知艺人"
+        name = TextEncodingFixer.shared.fix(rawName)
         artisthash = try container.decodeIfPresent(String.self, forKey: .artisthash) ?? ""
     }
 }
@@ -151,14 +152,17 @@ struct Track: Codable, Hashable, Identifiable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         trackhash = try c.decodeIfPresent(String.self, forKey: .trackhash) ?? UUID().uuidString
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "未知歌曲"
-        album = try c.decodeIfPresent(String.self, forKey: .album) ?? "未知专辑"
+        let rawFilepath = try c.decodeIfPresent(String.self, forKey: .filepath) ?? ""
+        filepath = rawFilepath
+        let rawTitle = try c.decodeIfPresent(String.self, forKey: .title) ?? "未知歌曲"
+        title = TextEncodingFixer.shared.fixTrackTitle(rawTitle, filepath: rawFilepath)
+        let rawAlbum = try c.decodeIfPresent(String.self, forKey: .album) ?? "未知专辑"
+        album = TextEncodingFixer.shared.fix(rawAlbum)
         albumhash = try c.decodeIfPresent(String.self, forKey: .albumhash) ?? ""
         artists = try c.decodeIfPresent([ArtistBrief].self, forKey: .artists) ?? []
         albumartists = try c.decodeIfPresent([ArtistBrief].self, forKey: .albumartists) ?? []
         bitrate = (try? c.decodeIfPresent(Int.self, forKey: .bitrate)) ?? Int((try? c.decodeIfPresent(Double.self, forKey: .bitrate)) ?? 0)
         duration = (try? c.decodeIfPresent(Int.self, forKey: .duration)) ?? Int((try? c.decodeIfPresent(Double.self, forKey: .duration)) ?? 0)
-        filepath = try c.decodeIfPresent(String.self, forKey: .filepath) ?? ""
         folder = try c.decodeIfPresent(String.self, forKey: .folder) ?? ""
         image = try c.decodeIfPresent(String.self, forKey: .image) ?? (albumhash.isEmpty ? "" : "\(albumhash).webp")
         disc = try? c.decodeIfPresent(Int.self, forKey: .disc)
@@ -208,7 +212,8 @@ struct Album: Codable, Hashable, Identifiable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         albumhash = try c.decodeIfPresent(String.self, forKey: .albumhash) ?? UUID().uuidString
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "未知专辑"
+        let rawTitle = try c.decodeIfPresent(String.self, forKey: .title) ?? "未知专辑"
+        title = TextEncodingFixer.shared.fix(rawTitle)
         albumartists = try c.decodeIfPresent([ArtistBrief].self, forKey: .albumartists) ?? []
         image = try c.decodeIfPresent(String.self, forKey: .image) ?? "\(albumhash).webp"
         color = try c.decodeIfPresent(String.self, forKey: .color) ?? ""
@@ -274,7 +279,8 @@ struct Artist: Codable, Hashable, Identifiable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         artisthash = try c.decodeIfPresent(String.self, forKey: .artisthash) ?? UUID().uuidString
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "未知艺人"
+        let rawName = try c.decodeIfPresent(String.self, forKey: .name) ?? "未知艺人"
+        name = TextEncodingFixer.shared.fix(rawName)
         image = try c.decodeIfPresent(String.self, forKey: .image) ?? "\(artisthash).webp"
         color = try c.decodeIfPresent(String.self, forKey: .color) ?? ""
         albumcount = try? c.decodeIfPresent(Int.self, forKey: .albumcount)
@@ -337,7 +343,8 @@ struct FolderItem: Codable, Hashable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        let rawName = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        name = TextEncodingFixer.shared.fix(rawName)
         path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
         trackcount = (try? c.decodeIfPresent(Int.self, forKey: .trackcount)) ?? 0
         isSym = (try? c.decodeIfPresent(Bool.self, forKey: .isSym)) ?? false
@@ -696,11 +703,11 @@ struct LyricsResponse: Decodable {
         if let syncedItems = try? c.decode([SyncedLyricDTO].self, forKey: .lyrics), !syncedItems.isEmpty {
             synced = explicitSynced ?? true
             lines = syncedItems
-                .map { LyricLine(timeSeconds: max(0, $0.time / 1000.0), text: $0.text) }
+                .map { LyricLine(timeSeconds: max(0, $0.time / 1000.0), text: TextEncodingFixer.shared.fix($0.text)) }
                 .sorted { ($0.timeSeconds ?? 0) < ($1.timeSeconds ?? 0) }
         } else if let plainItems = try? c.decode([String].self, forKey: .lyrics) {
             synced = false
-            lines = plainItems.map { LyricLine(timeSeconds: nil, text: $0) }
+            lines = plainItems.map { LyricLine(timeSeconds: nil, text: TextEncodingFixer.shared.fix($0)) }
         } else {
             synced = false
             lines = []
@@ -726,7 +733,7 @@ struct StatItem: Decodable, Identifiable, Hashable {
         cssclass = (try? c.decodeIfPresent(String.self, forKey: .cssclass)) ?? UUID().uuidString
         text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
         if let strVal = try? c.decode(String.self, forKey: .value) {
-            value = strVal
+            value = TextEncodingFixer.shared.fix(strVal)
         } else if let intVal = try? c.decode(Int.self, forKey: .value) {
             value = "\(intVal)"
         } else {

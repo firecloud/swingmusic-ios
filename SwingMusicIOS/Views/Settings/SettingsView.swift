@@ -8,6 +8,7 @@ struct SettingsView: View {
 
     @State private var showLogoutConfirm: Bool = false
     @State private var showEditEndpointsSheet: Bool = false
+    @State private var tagFixMode: TagEncodingPreference = TextEncodingFixer.shared.preference
 
     private let cacheLimitsMB = [512, 1024, 2048, 5120]
 
@@ -140,6 +141,22 @@ struct SettingsView: View {
                 }
             }
 
+            // MARK: - MP3 标签乱码自动修复
+            Section(
+                header: Text("MP3 标签乱码修复"),
+                footer: Text("自动识别并还原老 MP3 文件中因 GBK / GB18030 / Big5 / UTF-8 误解码造成的歌名、歌手、专辑与歌词乱码；对已被破坏成 ??? 的标题自动回退显示文件名。切换后下拉刷新列表即可生效。")
+            ) {
+                Picker("乱码修复策略", selection: $tagFixMode) {
+                    ForEach(TagEncodingPreference.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .onChange(of: tagFixMode) { newMode in
+                    TextEncodingFixer.shared.preference = newMode
+                    FolderMemoryCache.shared.invalidateAll()
+                }
+            }
+
             Section(header: Text("本地空间占用")) {
                 HStack {
                     Text("边听边存缓存")
@@ -184,7 +201,7 @@ struct SettingsView: View {
                 HStack {
                     Text("目标系统")
                     Spacer()
-                    Text("iOS 15.0+ (TrollStore 适配 · v1.3.0)")
+                    Text("iOS 15.0+ (TrollStore 适配 · v1.3.1)")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

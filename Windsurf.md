@@ -91,3 +91,10 @@
   - 对接 `/logger/stats`、`/logger/top-tracks`、`/logger/top-artists`、`/logger/top-albums` 实现周/月/年/全部维度与时长/次数排行榜，首页顶部直达；
   - 播放队列页新增「将当前队列保存为新歌单」功能。
 - 升级 [project.yml](file:///h:/swingmusic/project.yml) 版本号至 `1.3.0` (build 5)。
+- 已通过 GitHub Actions Run `51715017679`（commit `fc94562`）编译打包并发布 Release `v1.3.0`，本地同步保存 [SwingMusic-1.3.0-iOS15-TrollStore.ipa](file:///h:/swingmusic/dist/SwingMusic-1.3.0-iOS15-TrollStore.ipa)（3.43 MB）。
+
+## 2026-12-25 — 新增 MP3 标签与歌词乱码智能修复引擎（v1.3.1）
+- 新增 [TextEncodingFixer.swift](file:///h:/swingmusic/SwingMusicIOS/Networking/TextEncodingFixer.swift)：支持智能逆向还原被服务端按 ISO-8859-1 / Windows-1252 (CP1252) 误解码的 UTF-8 / GBK / GB18030 / Big5 中文乱码（带连续高位字节与 CJK 密度防误伤校验，不破坏正常英文/法德西语重音字母）；对不可逆破坏的 `???` / `` 曲目标题自动回退显示干净的文件名。
+- 更新 [MusicModels.swift](file:///h:/swingmusic/SwingMusicIOS/Models/MusicModels.swift)：在不改动 `hash` / `filepath` 的前提下，对曲目标题、专辑名、艺人名、目录名、歌词与统计文本自动应用乱码修复。
+- 更新 [SettingsView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Settings/SettingsView.swift)：新增「MP3 标签乱码修复」策略选择（默认开启简体 GBK/GB18030 优先，可切繁体 Big5 或关闭）。
+- 升级 [project.yml](file:///h:/swingmusic/project.yml) 版本号至 `1.3.1` (build 6)。
