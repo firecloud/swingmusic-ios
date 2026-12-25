@@ -28,23 +28,44 @@ enum ActiveEngineKind: String {
     case sfbAudioEngine = "SFBAudioEngine"
 }
 
-/// 全局双引擎播放控制器（高稳定防闪退版）
+/// 高频播放进度与歌词状态（与 PlaybackManager 彻底分离）
+/// 仅由 MiniPlayerBar 进度条和 FullPlayerView 订阅，避免每秒 4 次的进度跳动触发全 App 列表重绘卡顿！
+@MainActor
+final class PlaybackProgressStore: ObservableObject {
+    static let shared = PlaybackProgressStore()
+
+    @Published var currentTime: Double = 0
+    @Published var duration: Double = 1
+    @Published var bufferingProgress: Double = 0
+    @Published var currentLyricIndex: Int?
+
+    private init() {}
+
+    func reset(duration: Double) {
+        self.currentTime = 0
+        self.duration = max(duration, 1)
+        self.bufferingProgress = 0
+        self.currentLyricIndex = nil
+    }
+}
+
+/// 全局双引擎播放控制器（高稳定防闪退 + 列表零重绘优化版）
 /// - 复用单个 AVPlayer 实例（replaceCurrentItem），切歌前先断开旧 AVPlayerItem/AVURLAsset 再释放 ResourceLoader
 /// - 懒加载 SFBAudioEngineAdapter，仅播放 OGG/Opus/APE/WV 等格式或 AVPlayer 兜底时才启用
 /// - 引入 trackLoadID 代际号严格隔离切歌后的所有异步回调，彻底消除切歌竞态崩溃
+/// - 高频 currentTime/bufferingProgress 写入独立的 PlaybackProgressStore，保障列表 60/120fps 滑动丝滑
 @MainActor
 final class PlaybackManager: ObservableObject {
     static let shared = PlaybackManager()
 
-    // MARK: - Published UI 状态
+    let progress = PlaybackProgressStore.shared
+
+    // MARK: - Published UI 低频状态（仅在切歌/播放暂停/队列变更时触发）
 
     @Published private(set) var queue: [Track] = []
     @Published private(set) var currentIndex: Int = -1
     @Published private(set) var isPlaying: Bool = false
     @Published private(set) var isBuffering: Bool = false
-    @Published private(set) var bufferingProgress: Double = 0
-    @Published private(set) var currentTime: Double = 0
-    @Published private(set) var duration: Double = 1
     @Published var repeatMode: RepeatMode = .off
     @Published var isShuffleEnabled: Bool = false
     @Published private(set) var activeEngine: ActiveEngineKind = .avPlayer
@@ -52,9 +73,29 @@ final class PlaybackManager: ObservableObject {
 
     @Published private(set) var lyrics: LyricsResponse?
     @Published private(set) var isLoadingLyrics: Bool = false
-    @Published private(set) var currentLyricIndex: Int?
 
     @Published var showFullPlayer: Bool = false
+
+    /// 便捷访问当前进度与时长（透传自独立的 PlaybackProgressStore）
+    var currentTime: Double {
+        get { progress.currentTime }
+        set { progress.currentTime = newValue }
+    }
+
+    var duration: Double {
+        get { progress.duration }
+        set { progress.duration = newValue }
+    }
+
+    var bufferingProgress: Double {
+        get { progress.bufferingProgress }
+        set { progress.bufferingProgress = newValue }
+    }
+
+    var currentLyricIndex: Int? {
+        get { progress.currentLyricIndex }
+        set { progress.currentLyricIndex = newValue }
+    }
 
     var currentTrack: Track? {
         guard currentIndex >= 0, currentIndex < queue.count else { return nil }
@@ -147,12 +188,12 @@ final class PlaybackManager: ObservableObject {
 
                 let sec = time.seconds
                 if sec.isFinite && sec >= 0 {
-                    self.currentTime = sec
+                    self.progress.currentTime = sec
                     self.updateCurrentLyricIndex()
                 }
                 let dur = item.duration.seconds
-                if dur.isFinite && dur > 0 {
-                    self.duration = dur
+                if dur.isFinite && dur > 0 && abs(self.progress.duration - dur) > 0.5 {
+                    self.progress.duration = dur
                 }
                 let playingNow = self.avPlayer.rate > 0
                 if self.isPlaying != playingNow {

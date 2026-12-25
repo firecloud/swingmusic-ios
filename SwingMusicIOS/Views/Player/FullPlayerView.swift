@@ -3,6 +3,7 @@ import SwiftUI
 /// 全屏播放器（大封面、进度拖拽、音频格式/解码引擎标识、同步滚动歌词、收藏/下载/加歌单/队列）
 struct FullPlayerView: View {
     @ObservedObject private var playback = PlaybackManager.shared
+    @ObservedObject private var progress = PlaybackProgressStore.shared
     @ObservedObject private var cache = AudioCacheManager.shared
     @ObservedObject var playlistVM: PlaylistViewModel
 
@@ -116,8 +117,8 @@ struct FullPlayerView: View {
 
                         // 进度条
                         VStack(spacing: 4) {
-                            let safeDuration = max(playback.duration.isFinite ? playback.duration : 1, 1)
-                            let safeCurrent = min(max(playback.currentTime.isFinite ? playback.currentTime : 0, 0), safeDuration)
+                            let safeDuration = max(progress.duration.isFinite ? progress.duration : 1, 1)
+                            let safeCurrent = min(max(progress.currentTime.isFinite ? progress.currentTime : 0, 0), safeDuration)
                             Slider(
                                 value: Binding(
                                     get: {
@@ -145,7 +146,7 @@ struct FullPlayerView: View {
                                     .foregroundColor(.secondary)
                                 Spacer()
                                 if playback.isBuffering {
-                                    Text(playback.bufferingProgress > 0 ? "解码缓冲 \(Int(playback.bufferingProgress * 100))%" : "缓冲中...")
+                                    Text(progress.bufferingProgress > 0 ? "解码缓冲 \(Int(progress.bufferingProgress * 100))%" : "缓冲中...")
                                         .font(.caption2)
                                         .foregroundColor(.accentColor)
                                     Spacer()
@@ -317,7 +318,7 @@ struct FullPlayerView: View {
                     ScrollView(showsIndicators: false) {
                         LazyVStack(alignment: .center, spacing: 14) {
                             ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { idx, line in
-                                let isActive = playback.currentLyricIndex == idx
+                                let isActive = progress.currentLyricIndex == idx
                                 Text(line.text.isEmpty ? "···" : line.text)
                                     .font(isActive ? .title3.bold() : .body)
                                     .foregroundColor(isActive ? .accentColor : .secondary)
@@ -333,7 +334,7 @@ struct FullPlayerView: View {
                         }
                         .padding(.vertical, 40)
                     }
-                    .onChange(of: playback.currentLyricIndex) { newIdx in
+                    .onChange(of: progress.currentLyricIndex) { newIdx in
                         if let idx = newIdx {
                             withAnimation(.easeInOut(duration: 0.25)) {
                                 proxy.scrollTo(idx, anchor: .center)

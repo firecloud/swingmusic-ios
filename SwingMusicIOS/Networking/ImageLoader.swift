@@ -2,25 +2,36 @@ import Foundation
 import UIKit
 import CryptoKit
 
-/// 轻量级异步封面图片缓存加载器（内存 NSCache + 磁盘缓存 + 自动携带 JWT 鉴权头）
-/// 专为 iOS 15 优化，支持离线读取已缓存封面
+/// 高性能异步封面缓存加载器（内存同步快路径 + 后台磁盘读写 + 后台图片预解码 + 请求去重）
+/// 彻底消除列表滚动时的主线程卡顿与图片复用闪烁
 final class ImageCacheManager {
     static let shared = ImageCacheManager()
 
     private let memoryCache = NSCache<NSString, UIImage>()
     private let diskDirectory: URL
+    private let offlineArtworkDir: URL
     private let session: URLSession
 
-    private init() {
-        memoryCache.countLimit = 250
-        memoryCache.totalCostLimit = 64 * 1024 * 1024
+    /// 同 URL 并发下载去重表
+    private var inFlightTasks: [String: Task<UIImage?, Never>] = [:]
+    private let lock = NSLock()
 
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+    private init() {
+        memoryCache.countLimit = 400
+        memoryCache.totalCostLimit = 96 * 1024 * 1024
+
+        let fm = FileManager.default
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+
         diskDirectory = caches.appendingPathComponent("ArtworkCache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
+        offlineArtworkDir = docs.appendingPathComponent("OfflineArtwork", isDirectory: true)
+        try? fm.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: offlineArtworkDir, withIntermediateDirectories: true)
 
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 15
+        config.httpMaximumConnectionsPerHost = 6
         session = URLSession(configuration: config)
     }
 
@@ -41,7 +52,25 @@ final class ImageCacheManager {
         diskDirectory.appendingPathComponent(key)
     }
 
-    /// 优先从内存/磁盘读取图片；未命中则从网络下载并写入缓存
+    private func offlineCacheKey(albumhash: String, trackhash: String) -> String {
+        "offline_\(albumhash.isEmpty ? trackhash : albumhash)"
+    }
+
+    // MARK: - 零延迟内存快路径（主线程 O(1) 读取，不碰磁盘，避免列表滑动复用闪烁）
+
+    func memoryImage(for url: URL?) -> UIImage? {
+        guard let url = url else { return nil }
+        let key = cacheKey(for: url)
+        return memoryCache.object(forKey: key as NSString)
+    }
+
+    func memoryOfflineArtwork(albumhash: String, trackhash: String) -> UIImage? {
+        let key = offlineCacheKey(albumhash: albumhash, trackhash: trackhash)
+        return memoryCache.object(forKey: key as NSString)
+    }
+
+    // MARK: - 后台异步加载（磁盘读取、网络下载与图片解码均脱离主线程）
+
     func loadImage(from url: URL?) async -> UIImage? {
         guard let url = url else { return nil }
         let key = cacheKey(for: url)
@@ -50,56 +79,99 @@ final class ImageCacheManager {
             return mem
         }
 
+        lock.lock()
+        if let existing = inFlightTasks[key] {
+            lock.unlock()
+            return await existing.value
+        }
+
         let fileURL = diskURL(for: key)
-        if let diskData = try? Data(contentsOf: fileURL), let img = UIImage(data: diskData) {
-            memoryCache.setObject(img, forKey: key as NSString)
-            return img
-        }
+        let task = Task.detached(priority: .userInitiated) { [weak self] () -> UIImage? in
+            guard let self = self else { return nil }
+            defer {
+                self.lock.lock()
+                self.inFlightTasks.removeValue(forKey: key)
+                self.lock.unlock()
+            }
 
-        var request = URLRequest(url: url)
-        let token = APIClient.shared.accessToken
-        if !token.isEmpty {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+            // 1. 后台线程检查磁盘缓存并预解码
+            if let diskData = try? Data(contentsOf: fileURL),
+               let rawImg = UIImage(data: diskData) {
+                let decoded = rawImg.preparingForDisplay() ?? rawImg
+                let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
+                self.memoryCache.setObject(decoded, forKey: key as NSString, cost: cost)
+                return decoded
+            }
 
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let image = UIImage(data: data) else {
+            // 2. 网络拉取
+            var request = URLRequest(url: url)
+            let token = APIClient.shared.accessToken
+            if !token.isEmpty {
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+
+            do {
+                let (data, response) = try await self.session.data(for: request)
+                guard let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      let rawImg = UIImage(data: data) else {
+                    return nil
+                }
+                let decoded = rawImg.preparingForDisplay() ?? rawImg
+                let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
+                self.memoryCache.setObject(decoded, forKey: key as NSString, cost: cost)
+                try? data.write(to: fileURL, options: .atomic)
+                return decoded
+            } catch {
                 return nil
             }
-            memoryCache.setObject(image, forKey: key as NSString)
-            try? data.write(to: fileURL, options: .atomic)
-            return image
-        } catch {
-            return nil
         }
+
+        inFlightTasks[key] = task
+        lock.unlock()
+
+        return await task.value
     }
 
-    /// 针对离线曲目，把封面以 trackhash 持久保存到离线封面目录，确保断网也能显示封面
+    /// 离线封面异步加载（脱离主线程读盘并写入内存缓存）
+    func loadOfflineArtworkAsync(albumhash: String, trackhash: String) async -> UIImage? {
+        let memKey = offlineCacheKey(albumhash: albumhash, trackhash: trackhash)
+        if let mem = memoryCache.object(forKey: memKey as NSString) {
+            return mem
+        }
+        let fileKey = albumhash.isEmpty ? trackhash : albumhash
+        let file = offlineArtworkDir.appendingPathComponent("\(fileKey).jpg")
+
+        return await Task.detached(priority: .userInitiated) { [weak self] () -> UIImage? in
+            guard let data = try? Data(contentsOf: file),
+                  let rawImg = UIImage(data: data) else { return nil }
+            let decoded = rawImg.preparingForDisplay() ?? rawImg
+            self?.memoryCache.setObject(decoded, forKey: memKey as NSString)
+            return decoded
+        }.value
+    }
+
+    /// 同步离线封面读取（仅用于后台 Task 或已有锁屏更新）
+    func loadOfflineArtwork(albumhash: String, trackhash: String) -> UIImage? {
+        let memKey = offlineCacheKey(albumhash: albumhash, trackhash: trackhash)
+        if let mem = memoryCache.object(forKey: memKey as NSString) {
+            return mem
+        }
+        let fileKey = albumhash.isEmpty ? trackhash : albumhash
+        let file = offlineArtworkDir.appendingPathComponent("\(fileKey).jpg")
+        guard let data = try? Data(contentsOf: file), let img = UIImage(data: data) else { return nil }
+        memoryCache.setObject(img, forKey: memKey as NSString)
+        return img
+    }
+
     func saveOfflineArtwork(for track: Track) async {
         guard let url = APIClient.shared.thumbnailURL(image: track.image, size: "medium"),
               let img = await loadImage(from: url),
               let jpeg = img.jpegData(compressionQuality: 0.85) else {
             return
         }
-        let offlineDir = offlineArtworkDirectory()
-        try? FileManager.default.createDirectory(at: offlineDir, withIntermediateDirectories: true)
-        let target = offlineDir.appendingPathComponent("\(track.albumhash.isEmpty ? track.trackhash : track.albumhash).jpg")
+        let target = offlineArtworkDir.appendingPathComponent("\(track.albumhash.isEmpty ? track.trackhash : track.albumhash).jpg")
         try? jpeg.write(to: target, options: .atomic)
-    }
-
-    func loadOfflineArtwork(albumhash: String, trackhash: String) -> UIImage? {
-        let dir = offlineArtworkDirectory()
-        let key = albumhash.isEmpty ? trackhash : albumhash
-        let file = dir.appendingPathComponent("\(key).jpg")
-        guard let data = try? Data(contentsOf: file) else { return nil }
-        return UIImage(data: data)
-    }
-
-    private func offlineArtworkDirectory() -> URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        return docs.appendingPathComponent("OfflineArtwork", isDirectory: true)
     }
 
     func clearCache() {

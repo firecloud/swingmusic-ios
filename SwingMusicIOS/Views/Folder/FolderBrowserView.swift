@@ -1,26 +1,102 @@
 import SwiftUI
 
-/// Swing Music 特色文件夹层级浏览页面
-/// 支持：目录钻取、返回上级/根目录、歌曲排序、整目录播放/随机/离线下载/保存为歌单
+/// Swing Music 文件夹浏览入口
+/// - 根目录作为 Tab 时自带 NavigationView
+/// - 每一级子目录通过原生 NavigationLink 压栈，实现：
+///   1. 点进下一级自带平滑转场且自动从顶部开始显示
+///   2. 随时从屏幕左边缘右滑或点击左上角返回上一级，无需滑回顶部
+///   3. 返回上一级时自动保留原滚动位置并命中内存缓存秒显
 struct FolderBrowserView: View {
     var initialPath: String = "$home"
     @ObservedObject var playlistVM: PlaylistViewModel
-    @StateObject private var vm = FolderBrowserViewModel()
-    @ObservedObject private var playback = PlaybackManager.shared
-
-    @State private var trackForPlaylist: Track?
-    @State private var showSaveFolderSheet: Bool = false
-    @State private var didInitialLoad: Bool = false
 
     var body: some View {
-        Group {
-            if initialPath == "$home" {
-                NavigationView {
-                    folderListContent
+        if initialPath == "$home" {
+            NavigationView {
+                FolderPageView(
+                    folderPath: initialPath,
+                    initialTitle: "文件夹",
+                    isRoot: true,
+                    playlistVM: playlistVM
+                )
+            }
+            .navigationViewStyle(.stack)
+        } else {
+            FolderPageView(
+                folderPath: initialPath,
+                initialTitle: FolderBrowserViewModel.title(for: initialPath),
+                isRoot: false,
+                playlistVM: playlistVM
+            )
+        }
+    }
+}
+
+/// 单层文件夹内容页（每层目录独立实例，高性能流畅滚动 + 顶部吸顶操作栏）
+struct FolderPageView: View {
+    let folderPath: String
+    let initialTitle: String
+    let isRoot: Bool
+    @ObservedObject var playlistVM: PlaylistViewModel
+
+    @StateObject private var vm: FolderBrowserViewModel
+    @State private var trackForPlaylist: Track?
+    @State private var showSaveFolderSheet: Bool = false
+    @State private var showFilterBar: Bool = false
+    @State private var didInitialLoad: Bool = false
+
+    init(folderPath: String, initialTitle: String, isRoot: Bool, playlistVM: PlaylistViewModel) {
+        self.folderPath = folderPath
+        self.initialTitle = initialTitle
+        self.isRoot = isRoot
+        self.playlistVM = playlistVM
+        _vm = StateObject(wrappedValue: FolderBrowserViewModel(initialPath: folderPath))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 顶部吸顶路径面包屑与快捷播放操作栏（滚到最底部也随时可见）
+            stickyHeaderBar
+
+            Divider()
+
+            if vm.isLoading && vm.folders.isEmpty && vm.tracks.isEmpty {
+                VStack(spacing: 12) {
+                    Spacer()
+                    ProgressView()
+                        .scaleEffect(1.1)
+                    Text("正在读取目录...")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Spacer()
                 }
-                .navigationViewStyle(.stack)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(UIColor.systemGroupedBackground))
             } else {
-                folderListContent
+                folderList
+            }
+        }
+        .background(Color(UIColor.systemGroupedBackground))
+        .navigationTitle(isRoot ? vm.displayTitle : initialTitle)
+        .navigationBarTitleDisplayMode(isRoot ? .large : .inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showFilterBar.toggle()
+                        if !showFilterBar { vm.filterText = "" }
+                    }
+                } label: {
+                    Image(systemName: showFilterBar ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                }
+
+                folderMenu
+            }
+        }
+        .task {
+            if !didInitialLoad {
+                didInitialLoad = true
+                await vm.load(forceRefresh: false)
             }
         }
         .sheet(item: $trackForPlaylist) { track in
@@ -40,110 +116,194 @@ struct FolderBrowserView: View {
         }
     }
 
-    private var folderListContent: some View {
-        List {
-            // 路径栏与返回上级
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(vm.currentPath)
-                        .font(.caption.monospaced())
-                        .foregroundColor(.secondary)
-                        .lineLimit(2)
+    // MARK: - 吸顶路径与快捷操作栏
 
-                    HStack(spacing: 10) {
-                        if vm.canGoUp {
-                            Button {
-                                Task { await vm.goUp() }
-                            } label: {
-                                Label("返回上级", systemImage: "arrow.up.left")
-                                    .font(.caption.bold())
+    private var stickyHeaderBar: some View {
+        VStack(spacing: 8) {
+            // 路径面包屑（横向可滑）+ 数量统计
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder.fill")
+                            .font(.caption2)
+                            .foregroundColor(.accentColor)
+
+                        ForEach(Array(vm.breadcrumbSegments.enumerated()), id: \.offset) { idx, seg in
+                            if idx > 0 {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundColor(.secondary.opacity(0.6))
                             }
-                            .buttonStyle(.bordered)
-                        }
-
-                        if vm.currentPath != "$home" {
-                            Button {
-                                Task { await vm.navigateToRoot() }
-                            } label: {
-                                Label("根目录", systemImage: "house")
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-
-                        Spacer()
-
-                        if !vm.tracks.isEmpty || !vm.currentPath.hasPrefix("$") {
-                            Button {
-                                Task { await vm.playAllInCurrentFolder(shuffle: false) }
-                            } label: {
-                                Label("播放全部", systemImage: "play.fill")
-                                    .font(.caption.bold())
-                            }
-                            .buttonStyle(.borderedProminent)
+                            Text(seg)
+                                .font(.caption)
+                                .foregroundColor(idx == vm.breadcrumbSegments.count - 1 ? .primary : .secondary)
+                                .lineLimit(1)
                         }
                     }
                 }
-                .padding(.vertical, 4)
+
+                Spacer(minLength: 4)
+
+                Text(summaryText)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .fixedSize()
             }
 
+            // 快捷操作按钮行（有内容时展示）
+            if !vm.tracks.isEmpty || (!vm.currentPath.hasPrefix("$") && !vm.folders.isEmpty) {
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await vm.playAllInCurrentFolder(shuffle: false) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "play.fill")
+                                .font(.caption.bold())
+                            Text("播放全部")
+                                .font(.subheadline.bold())
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(
+                            LinearGradient(
+                                colors: [Color.accentColor, Color.accentColor.opacity(0.82)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .foregroundColor(.white)
+                        .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        Task { await vm.playAllInCurrentFolder(shuffle: true) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "shuffle")
+                                .font(.caption.bold())
+                            Text("随机播放")
+                                .font(.subheadline.bold())
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color(UIColor.secondarySystemFill))
+                        .foregroundColor(.primary)
+                        .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // 可展开的本目录即时筛选栏
+            if showFilterBar {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    TextField("筛选当前目录的文件夹或歌曲", text: $vm.filterText)
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+                        .font(.subheadline)
+                    if !vm.filterText.isEmpty {
+                        Button {
+                            vm.filterText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color(UIColor.secondarySystemBackground))
+                .cornerRadius(9)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+    }
+
+    private var summaryText: String {
+        let f = vm.filteredFolders.count
+        let t = vm.filteredTracks.count
+        if f > 0 && t > 0 { return "\(f) 目录 · \(t) 首" }
+        if f > 0 { return "\(f) 个目录" }
+        if t > 0 { return "\(t) 首歌曲" }
+        return "空目录"
+    }
+
+    // MARK: - 主列表（使用原生 NavigationLink 逐级压栈，流畅零掉帧）
+
+    private var folderList: some View {
+        let displayFolders = vm.filteredFolders
+        let displayTracks = vm.filteredTracks
+
+        return List {
             if let err = vm.errorMessage {
                 Section {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("目录加载失败", systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline.bold())
+                            .foregroundColor(.orange)
                         Text(err)
                             .font(.footnote)
-                            .foregroundColor(.red)
-                        Button("重试") {
-                            Task { await vm.loadCurrentFolder() }
+                            .foregroundColor(.secondary)
+                        Button("重新加载") {
+                            Task { await vm.load(forceRefresh: true) }
                         }
+                        .buttonStyle(.borderedProminent)
                     }
+                    .padding(.vertical, 4)
                 }
             }
 
-            if !vm.folders.isEmpty {
-                Section(header: Text("子文件夹 (\(vm.folders.count))")) {
-                    ForEach(vm.folders) { folder in
-                        Button {
-                            Task { await vm.openFolder(folder) }
+            if !displayFolders.isEmpty {
+                Section(header: Text("子文件夹 (\(displayFolders.count))")) {
+                    ForEach(displayFolders) { folder in
+                        NavigationLink {
+                            FolderPageView(
+                                folderPath: folder.path,
+                                initialTitle: folder.name,
+                                isRoot: false,
+                                playlistVM: playlistVM
+                            )
                         } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: folderIcon(for: folder))
-                                    .font(.title2)
-                                    .foregroundColor(.accentColor)
-                                    .frame(width: 34)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(folder.name)
-                                        .font(.body)
-                                        .foregroundColor(.primary)
-                                        .lineLimit(1)
-                                    if folder.trackcount > 0 {
-                                        Text("\(folder.trackcount) 首歌曲")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
-                                }
-
-                                Spacer()
-
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            .contentShape(Rectangle())
+                            FolderRowItemView(folder: folder)
                         }
-                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                Task { await FolderBrowserViewModel.playFolder(path: folder.path, shuffle: false) }
+                            } label: {
+                                Label("播放此文件夹", systemImage: "play.fill")
+                            }
+                            Button {
+                                Task { await FolderBrowserViewModel.playFolder(path: folder.path, shuffle: true) }
+                            } label: {
+                                Label("随机播放此文件夹", systemImage: "shuffle")
+                            }
+                            Button {
+                                Task { await FolderBrowserViewModel.downloadFolder(path: folder.path) }
+                            } label: {
+                                Label("离线下载此文件夹", systemImage: "arrow.down.circle")
+                            }
+                        }
                     }
                 }
             }
 
-            if !vm.tracks.isEmpty {
-                Section(header: Text("歌曲 (\(vm.tracks.count))")) {
-                    ForEach(Array(vm.tracks.enumerated()), id: \.element.id) { idx, track in
+            if !displayTracks.isEmpty {
+                Section(header: Text("歌曲 (\(displayTracks.count))")) {
+                    ForEach(Array(displayTracks.enumerated()), id: \.element.id) { idx, track in
                         TrackRowView(
                             track: track,
                             onTap: {
-                                playback.playTracks(vm.tracks, startingAt: idx, source: "fo:\(vm.currentPath)")
+                                PlaybackManager.shared.playTracks(
+                                    displayTracks,
+                                    startingAt: idx,
+                                    source: "fo:\(vm.currentPath)"
+                                )
                             },
                             onAddToPlaylist: { t in
                                 trackForPlaylist = t
@@ -151,92 +311,171 @@ struct FolderBrowserView: View {
                         )
                     }
                 }
-            } else if !vm.isLoading && vm.folders.isEmpty && vm.errorMessage == nil {
+            } else if !vm.isLoading && displayFolders.isEmpty && vm.errorMessage == nil {
                 Section {
-                    Text("当前文件夹下没有音频文件")
+                    VStack(spacing: 10) {
+                        Image(systemName: vm.filterText.isEmpty ? "folder" : "magnifyingglass")
+                            .font(.largeTitle)
+                            .foregroundColor(.secondary.opacity(0.6))
+                        Text(vm.filterText.isEmpty ? "当前文件夹下没有音频文件" : "没有匹配“\(vm.filterText)”的内容")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+                }
+            }
+
+            // 为底部悬浮迷你播放器预留安全滚动空间
+            Section {
+                Color.clear
+                    .frame(height: 68)
+                    .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .refreshable {
+            await vm.load(forceRefresh: true)
+        }
+    }
+
+    // MARK: - 右上角更多菜单（排序 / 下载 / 保存歌单）
+
+    private var folderMenu: some View {
+        Menu {
+            Menu("歌曲排序") {
+                ForEach(FolderBrowserViewModel.trackSortOptions, id: \.key) { opt in
+                    Button {
+                        vm.sortTracksBy = opt.key
+                        Task { await vm.load(forceRefresh: true) }
+                    } label: {
+                        HStack {
+                            Text(opt.title)
+                            if vm.sortTracksBy == opt.key {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    vm.trackSortReverse.toggle()
+                    Task { await vm.load(forceRefresh: true) }
+                } label: {
+                    Label(vm.trackSortReverse ? "切换为正序" : "切换为倒序", systemImage: "arrow.up.arrow.down")
+                }
+            }
+
+            Menu("文件夹排序") {
+                ForEach(FolderBrowserViewModel.folderSortOptions, id: \.key) { opt in
+                    Button {
+                        vm.sortFoldersBy = opt.key
+                        Task { await vm.load(forceRefresh: true) }
+                    } label: {
+                        HStack {
+                            Text(opt.title)
+                            if vm.sortFoldersBy == opt.key {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    vm.folderSortReverse.toggle()
+                    Task { await vm.load(forceRefresh: true) }
+                } label: {
+                    Label(vm.folderSortReverse ? "切换为正序" : "切换为倒序", systemImage: "arrow.up.arrow.down")
+                }
+            }
+
+            Divider()
+
+            Button {
+                Task { await vm.downloadAllInCurrentFolder() }
+            } label: {
+                Label("离线下载当前目录", systemImage: "arrow.down.circle")
+            }
+
+            if !vm.currentPath.hasPrefix("$") {
+                Button {
+                    showSaveFolderSheet = true
+                } label: {
+                    Label("将目录保存为歌单", systemImage: "plus.rectangle.on.folder")
+                }
+            }
+
+            Divider()
+
+            Button {
+                FolderMemoryCache.shared.invalidateAll()
+                Task { await vm.load(forceRefresh: true) }
+            } label: {
+                Label("强制刷新目录", systemImage: "arrow.clockwise")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+    }
+}
+
+/// 美化后的单行文件夹卡片项（纯静态无状态视图，滚动极致丝滑）
+private struct FolderRowItemView: View {
+    let folder: FolderItem
+
+    private var iconName: String {
+        if folder.path == "$favorites" { return "heart.fill" }
+        if folder.path.hasPrefix("$playlist") { return "music.note.list" }
+        return "folder.fill"
+    }
+
+    private var iconGradient: LinearGradient {
+        if folder.path == "$favorites" {
+            return LinearGradient(colors: [Color.pink, Color.red], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+        if folder.path.hasPrefix("$playlist") {
+            return LinearGradient(colors: [Color.orange, Color.yellow.opacity(0.9)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+        return LinearGradient(colors: [Color.accentColor, Color.indigo], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    var body: some View {
+        HStack(spacing: 13) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(iconGradient)
+                    .frame(width: 42, height: 42)
+                Image(systemName: iconName)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(folder.name)
+                    .font(.body)
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+
+                if folder.isSym {
+                    Text("快捷目录")
+                        .font(.caption2)
                         .foregroundColor(.secondary)
                 }
             }
 
-            // 为底部迷你播放器预留空间
-            Section {
-                Color.clear.frame(height: 60).listRowBackground(Color.clear)
+            Spacer(minLength: 8)
+
+            if folder.trackcount > 0 {
+                Text("\(folder.trackcount)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color(UIColor.tertiarySystemFill))
+                    .clipShape(Capsule())
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle(vm.displayTitle)
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Menu {
-                    Menu("歌曲排序") {
-                        ForEach(FolderBrowserViewModel.trackSortOptions, id: \.key) { opt in
-                            Button {
-                                vm.sortTracksBy = opt.key
-                                Task { await vm.loadCurrentFolder() }
-                            } label: {
-                                HStack {
-                                    Text(opt.title)
-                                    if vm.sortTracksBy == opt.key {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                        Divider()
-                        Button {
-                            vm.trackSortReverse.toggle()
-                            Task { await vm.loadCurrentFolder() }
-                        } label: {
-                            Label(vm.trackSortReverse ? "切换为正序" : "切换为倒序", systemImage: "arrow.up.arrow.down")
-                        }
-                    }
-
-                    Divider()
-
-                    Button {
-                        Task { await vm.playAllInCurrentFolder(shuffle: true) }
-                    } label: {
-                        Label("随机播放当前目录", systemImage: "shuffle")
-                    }
-
-                    Button {
-                        Task { await vm.downloadAllInCurrentFolder() }
-                    } label: {
-                        Label("离线下载当前目录", systemImage: "arrow.down.circle")
-                    }
-
-                    if !vm.currentPath.hasPrefix("$") {
-                        Button {
-                            showSaveFolderSheet = true
-                        } label: {
-                            Label("将目录保存为歌单", systemImage: "plus.rectangle.on.folder")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-            }
-        }
-        .overlay {
-            if vm.isLoading && vm.folders.isEmpty && vm.tracks.isEmpty {
-                ProgressView("正在读取目录...")
-            }
-        }
-        .refreshable {
-            await vm.loadCurrentFolder()
-        }
-        .task {
-            if !didInitialLoad {
-                didInitialLoad = true
-                await vm.loadFolder(path: initialPath, pushHistory: false)
-            }
-        }
-    }
-
-    private func folderIcon(for folder: FolderItem) -> String {
-        if folder.path == "$favorites" { return "heart.fill" }
-        if folder.path.hasPrefix("$playlist") { return "music.note.list" }
-        return "folder.fill"
+        .padding(.vertical, 2)
     }
 }
 

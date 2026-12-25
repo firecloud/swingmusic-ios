@@ -63,3 +63,15 @@
 - 加固 [AudioCacheManager.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/AudioCacheManager.swift)：为离线路径索引增加加锁字典 `offlineFileMap` 消除跨线程读 `@Published` 数组崩溃；增加 `inFlightStreamCaches` 同曲并发下载去重，杜绝预缓存与流式播放并发覆盖同一文件。
 - 加固 [FullPlayerView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Player/FullPlayerView.swift)：对 `Slider` 进度值进行 `0...safeDuration` 严格裁剪，切歌时自动重置拖拽状态。
 - 升级 [project.yml](file:///h:/swingmusic/project.yml) 版本号至 `1.1.1` (build 3)。
+- 已通过 GitHub Actions Run `51604441417`（commit `a61cf7e`）编译打包并发布 Release `v1.1.1`，本地同步保存 [SwingMusic-1.1.1-iOS15-TrollStore.ipa](file:///h:/swingmusic/dist/SwingMusic-1.1.1-iOS15-TrollStore.ipa)（3.21 MB）。
+
+## 2026-12-25 — 文件夹浏览体验重构美化与全 App 滑动帧率深度优化（v1.2.0）
+- **根治全 App 列表滚动卡顿与图片闪烁**：
+  - 修改 [PlaybackManager.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/PlaybackManager.swift)：将每秒 4 次跳动的 `currentTime` / `duration` / `bufferingProgress` / `currentLyricIndex` 拆离至独立的 `PlaybackProgressStore`，仅由 [MiniPlayerBar.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Player/MiniPlayerBar.swift) 与 [FullPlayerView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Player/FullPlayerView.swift) 订阅，彻底消除播放音乐时全 App 歌曲列表每秒 4 次全量重绘。
+  - 修改 [AudioCacheManager.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/AudioCacheManager.swift)：新增内存集合 `streamCachedTrackHashes`，将列表行缓存查询由主线程磁盘 `fileExists` 升级为 O(1) 内存查询。
+  - 重构 [ImageLoader.swift](file:///h:/swingmusic/SwingMusicIOS/Networking/ImageLoader.swift) 与 [ArtworkView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Components/ArtworkView.swift)：内存命中同步渲染零闪烁；磁盘读取、网络下载与 `preparingForDisplay()` 图片预解码全部移入后台线程并做同 URL 去重。
+- **文件夹浏览彻底重构与美化**：
+  - 重构 [FolderBrowserView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Folder/FolderBrowserView.swift) 与 [FolderBrowserViewModel.swift](file:///h:/swingmusic/SwingMusicIOS/ViewModels/FolderBrowserViewModel.swift)：改为原生 `NavigationLink` 逐级压栈（点进下一级自动从顶部开始，随时从屏幕左边缘右滑或点左上角返回上一级且自动保留滚动位置）；新增目录内存缓存（退回秒开）、持久化排序偏好、完整加载不截断（`limit: -1`）；新增顶部毛玻璃吸顶路径面包屑、播放全部/随机快捷按钮与本目录即时筛选栏；美化渐变圆角文件夹图标与曲目数胶囊徽章，支持长按文件夹快捷播放/下载。
+- **美化曲目行交互**：
+  - 重构 [TrackRowView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Components/TrackRowView.swift)：将右侧 `Menu` 移出外层 `Button` 避免 iOS 15 列表点击冲突，新增无损/OGG/常规分级彩色音质徽章。
+- 升级 [project.yml](file:///h:/swingmusic/project.yml) 版本号至 `1.2.0` (build 4)。

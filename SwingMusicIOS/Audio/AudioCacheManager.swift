@@ -41,6 +41,8 @@ final class AudioCacheManager: ObservableObject {
     private var inFlightStreamCaches: [String: Task<URL, Error>] = [:]
     /// 线程安全的离线文件名映射（trackhash -> localFileName），供后台线程安全读取，避免跨线程访问 @Published 数组崩溃
     private var offlineFileMap: [String: String] = [:]
+    /// 内存缓存已存在边听边存文件的 trackhash 集合，避免列表滚动时主线程频繁调用 fileExists 磁盘 I/O
+    private var streamCachedTrackHashes: Set<String> = []
     private let lock = NSLock()
 
     private init() {
@@ -110,7 +112,10 @@ final class AudioCacheManager: ObservableObject {
     }
 
     func isCachedInStream(track: Track) -> Bool {
-        fm.fileExists(atPath: streamCacheURL(for: track).path)
+        lock.lock()
+        let hit = streamCachedTrackHashes.contains(track.trackhash)
+        lock.unlock()
+        return hit
     }
 
     func offlineRecord(for trackhash: String) -> OfflineTrackRecord? {
@@ -188,6 +193,9 @@ final class AudioCacheManager: ObservableObject {
                 await self.enforceStreamCacheLimit()
                 self.refreshStats()
             }
+            self.lock.lock()
+            self.streamCachedTrackHashes.insert(track.trackhash)
+            self.lock.unlock()
             return dest
         }
 
@@ -333,6 +341,9 @@ final class AudioCacheManager: ObservableObject {
     func clearStreamCache() {
         try? fm.removeItem(at: streamCacheDir)
         try? fm.createDirectory(at: streamCacheDir, withIntermediateDirectories: true)
+        lock.lock()
+        streamCachedTrackHashes.removeAll()
+        lock.unlock()
         refreshStats()
     }
 
@@ -510,10 +521,18 @@ final class AudioCacheManager: ObservableObject {
         )) ?? []
 
         var streamBytes: Int64 = 0
+        var hashSet = Set<String>()
         for url in streamFiles {
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             streamBytes += Int64(size)
+            let stem = url.deletingPathExtension().lastPathComponent
+            if !stem.isEmpty {
+                hashSet.insert(stem)
+            }
         }
+        lock.lock()
+        streamCachedTrackHashes = hashSet
+        lock.unlock()
 
         let offlineFiles = (try? fm.contentsOfDirectory(
             at: offlineDir,

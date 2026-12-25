@@ -1,15 +1,17 @@
 import SwiftUI
 
-/// 底部悬浮迷你播放器（带实时细进度条与播放/下一首快捷按钮）
+/// 底部悬浮迷你播放器（独立订阅进度条，不影响主列表帧率）
 struct MiniPlayerBar: View {
     @ObservedObject private var playback = PlaybackManager.shared
+    @ObservedObject private var progress = PlaybackProgressStore.shared
 
     var body: some View {
         if let track = playback.currentTrack {
             VStack(spacing: 0) {
                 // 顶部细进度条
                 GeometryReader { geo in
-                    let ratio = playback.duration > 0 ? min(1, max(0, playback.currentTime / playback.duration)) : 0
+                    let dur = max(progress.duration, 1)
+                    let ratio = min(1, max(0, progress.currentTime / dur))
                     ZStack(alignment: .leading) {
                         Rectangle()
                             .fill(Color.secondary.opacity(0.2))
@@ -23,18 +25,17 @@ struct MiniPlayerBar: View {
                 HStack(spacing: 12) {
                     ArtworkView(
                         source: .track(image: track.image, albumhash: track.albumhash, trackhash: track.trackhash, size: "small"),
-                        cornerRadius: 6
+                        cornerRadius: 7
                     )
                     .frame(width: 42, height: 42)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
-                            .font(.subheadline)
-                            .bold()
+                            .font(.subheadline.bold())
                             .lineLimit(1)
                         HStack(spacing: 5) {
                             if playback.isBuffering {
-                                Text(playback.bufferingProgress > 0 ? "缓冲 \(Int(playback.bufferingProgress * 100))%" : "缓冲中...")
+                                Text(progress.bufferingProgress > 0 ? "缓冲 \(Int(progress.bufferingProgress * 100))%" : "缓冲中...")
                                     .font(.caption2)
                                     .foregroundColor(.accentColor)
                             } else {
@@ -74,9 +75,9 @@ struct MiniPlayerBar: View {
                     playback.showFullPlayer = true
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .shadow(color: Color.black.opacity(0.15), radius: 8, x: 0, y: 2)
-            .padding(.horizontal, 8)
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .shadow(color: Color.black.opacity(0.16), radius: 10, x: 0, y: 3)
+            .padding(.horizontal, 10)
             .padding(.bottom, 4)
         }
     }

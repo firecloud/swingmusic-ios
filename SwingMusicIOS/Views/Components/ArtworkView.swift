@@ -9,32 +9,72 @@ enum ArtworkSource: Equatable {
     case playlist(playlist: Playlist)
 }
 
-/// 带内存+磁盘+离线本地缓存的异步封面组件（全面适配 iOS 15）
+/// 高性能异步封面组件：
+/// - 内存缓存命中时同步直接渲染，彻底消除列表滚动复用时的灰底闪烁
+/// - 磁盘与网络读取、图片解压全在后台线程完成，保障 60/120fps 滑动流畅度
 struct ArtworkView: View {
     let source: ArtworkSource
     var cornerRadius: CGFloat = 8
     var isCircular: Bool = false
 
-    @State private var uiImage: UIImage?
+    @State private var loadedImage: UIImage?
+
+    private var remoteURL: URL? {
+        switch source {
+        case .track(let image, _, _, let size):
+            return APIClient.shared.thumbnailURL(image: image, size: size)
+        case .album(let image, _, let size):
+            return APIClient.shared.thumbnailURL(image: image, size: size)
+        case .artist(let image, let size):
+            return APIClient.shared.artistImageURL(image: image, size: size)
+        case .playlist(let playlist):
+            if let custom = playlist.validCustomImage {
+                return APIClient.shared.playlistImageURL(image: custom)
+            } else if let first = playlist.images.first {
+                return APIClient.shared.thumbnailURL(image: first, size: "medium")
+            }
+            return nil
+        }
+    }
+
+    /// 优先同步读取内存缓存，命中直接显示零闪烁
+    private var displayedImage: UIImage? {
+        if let loaded = loadedImage {
+            return loaded
+        }
+        switch source {
+        case .track(_, let albumhash, let trackhash, _):
+            if let off = ImageCacheManager.shared.memoryOfflineArtwork(albumhash: albumhash, trackhash: trackhash) {
+                return off
+            }
+        case .album(_, let albumhash, _):
+            if let off = ImageCacheManager.shared.memoryOfflineArtwork(albumhash: albumhash, trackhash: "") {
+                return off
+            }
+        default:
+            break
+        }
+        return ImageCacheManager.shared.memoryImage(for: remoteURL)
+    }
 
     var body: some View {
         ZStack {
             Color(UIColor.secondarySystemFill)
 
-            if let image = uiImage {
+            if let image = displayedImage {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
             } else {
                 Image(systemName: placeholderIcon)
-                    .font(.title2)
-                    .foregroundColor(.secondary)
+                    .font(.title3)
+                    .foregroundColor(.secondary.opacity(0.7))
             }
         }
         .clipped()
         .clipShape(ClippedArtworkShape(isCircular: isCircular, cornerRadius: cornerRadius))
         .task(id: source) {
-            await load()
+            await loadIfNeeded()
         }
     }
 
@@ -46,44 +86,31 @@ struct ArtworkView: View {
         }
     }
 
-    private func load() async {
-        // 1. 先检查离线封面
+    private func loadIfNeeded() async {
+        // 先检查内存是否已命中，避免不必要异步切换
+        if let mem = displayedImage {
+            if loadedImage !== mem { loadedImage = mem }
+            return
+        }
+        loadedImage = nil
+
         switch source {
         case .track(_, let albumhash, let trackhash, _):
-            if let offline = ImageCacheManager.shared.loadOfflineArtwork(albumhash: albumhash, trackhash: trackhash) {
-                uiImage = offline
+            if let offline = await ImageCacheManager.shared.loadOfflineArtworkAsync(albumhash: albumhash, trackhash: trackhash) {
+                loadedImage = offline
                 return
             }
         case .album(_, let albumhash, _):
-            if let offline = ImageCacheManager.shared.loadOfflineArtwork(albumhash: albumhash, trackhash: "") {
-                uiImage = offline
+            if let offline = await ImageCacheManager.shared.loadOfflineArtworkAsync(albumhash: albumhash, trackhash: "") {
+                loadedImage = offline
                 return
             }
         default:
             break
         }
 
-        // 2. 构造远程 URL 并走缓存加载器
-        let url: URL?
-        switch source {
-        case .track(let image, _, _, let size):
-            url = APIClient.shared.thumbnailURL(image: image, size: size)
-        case .album(let image, _, let size):
-            url = APIClient.shared.thumbnailURL(image: image, size: size)
-        case .artist(let image, let size):
-            url = APIClient.shared.artistImageURL(image: image, size: size)
-        case .playlist(let playlist):
-            if let custom = playlist.validCustomImage {
-                url = APIClient.shared.playlistImageURL(image: custom)
-            } else if let first = playlist.images.first {
-                url = APIClient.shared.thumbnailURL(image: first, size: "medium")
-            } else {
-                url = nil
-            }
-        }
-
-        if let loaded = await ImageCacheManager.shared.loadImage(from: url) {
-            uiImage = loaded
+        if let fetched = await ImageCacheManager.shared.loadImage(from: remoteURL) {
+            loadedImage = fetched
         }
     }
 }
