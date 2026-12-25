@@ -113,3 +113,7 @@
   - 新增 [BatchSelectionComponents.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Components/BatchSelectionComponents.swift)，在 [FolderBrowserView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Folder/FolderBrowserView.swift)、[AlbumDetailView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Library/AlbumDetailView.swift) 与 [PlaylistDetailView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Playlist/PlaylistDetailView.swift) 全面接入多选模式（批量加歌单 / 加队列 / 离线下载）。
   - 升级 [AudioCacheManager.swift](file:///h:/swingmusic/SwingMusicIOS/Audio/AudioCacheManager.swift) 与 [OfflineView.swift](file:///h:/swingmusic/SwingMusicIOS/Views/Library/OfflineView.swift)：新增可视化下载任务管理（实时进度条、失败一键重试、单曲/全部取消），离线曲库支持本地实时搜索及按全部歌曲/专辑/艺人分组浏览。
 - 升级 [project.yml](file:///h:/swingmusic/project.yml) 版本号至 `1.4.0` (build 7)。
+- 已通过 GitHub Actions Run `51742317305`（commit `0e683b4`）编译打包并发布 Release `v1.4.0`，本地同步保存 [SwingMusic-1.4.0-iOS15-TrollStore.ipa](file:///h:/swingmusic/dist/SwingMusic-1.4.0-iOS15-TrollStore.ipa)（3.65 MB）。
+
+## 2026-12-26 — 新增跨机开发接力文档 HANDOFF.md
+- 新增 [HANDOFF.md](file:///h:/swingmusic/HANDOFF.md)：沉淀完整项目架构、Swing Music v3.0.0 API 实测差异、iOS 15 与 GitHub Actions 避坑红线及发版流程，便于在另一台设备的 Antigravity 无缝接手开发。
