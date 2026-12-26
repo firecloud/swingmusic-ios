@@ -29,8 +29,6 @@ struct TrackInfoSheet: View {
             return "已永久离线保存"
         case .downloading(let pct):
             return "正在下载 (\(Int(pct * 100))%)"
-        case .queued:
-            return "等待离线下载"
         case .failed:
             return "离线下载失败"
         case .idle:
@@ -41,7 +39,7 @@ struct TrackInfoSheet: View {
     private var cacheStatusColor: Color {
         switch downloadState {
         case .downloaded: return .green
-        case .downloading, .queued: return .accentColor
+        case .downloading: return .accentColor
         case .failed: return .red
         case .idle: return cache.isCachedInStream(track: track) ? .orange : .secondary
         }
