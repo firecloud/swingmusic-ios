@@ -43,7 +43,6 @@ struct FolderPageView: View {
     @State private var trackForPlaylist: Track?
     @State private var showSaveFolderSheet: Bool = false
     @State private var showFilterBar: Bool = false
-    @State private var didInitialLoad: Bool = false
 
     // 批量多选状态
     @State private var isSelecting: Bool = false
@@ -104,6 +103,7 @@ struct FolderPageView: View {
         .background(Color(UIColor.systemGroupedBackground))
         .navigationTitle(isRoot ? vm.displayTitle : initialTitle)
         .navigationBarTitleDisplayMode(isRoot ? .large : .inline)
+        .navigationBarHidden(false)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if isSelecting {
@@ -125,8 +125,7 @@ struct FolderPageView: View {
             }
         }
         .task {
-            if !didInitialLoad {
-                didInitialLoad = true
+            if (vm.folders.isEmpty && vm.tracks.isEmpty) || vm.errorMessage != nil {
                 await vm.load(forceRefresh: false)
             }
         }

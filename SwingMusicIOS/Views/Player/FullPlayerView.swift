@@ -36,117 +36,123 @@ struct FullPlayerView: View {
     @State private var showLyrics: Bool = false
     @State private var showQueue: Bool = false
     @State private var showAddToPlaylist: Bool = false
+    @State private var showTrackInfo: Bool = false
     @State private var navigateToAlbum: Bool = false
     @State private var navigateToArtist: Bool = false
     @State private var navigateToFolder: Bool = false
     @State private var isDraggingSlider: Bool = false
     @State private var dragValue: Double = 0
     @State private var artworkDragOffset: CGFloat = 0
+    @State private var dismissDragOffset: CGFloat = 0
     @AppStorage("pref_lyrics_font_scale") private var lyricsFontScale: Int = 1 // 0: 小 1: 中 2: 大
 
     var body: some View {
         NavigationView {
-            ZStack {
-                immersiveBackground
-
+            Group {
                 if let track = playback.currentTrack {
                     VStack(spacing: 16) {
-                        // 顶部拖拽指示条与导航栏
-                        Capsule()
-                            .fill(Color.white.opacity(0.32))
-                            .frame(width: 38, height: 4.5)
-                            .padding(.top, 8)
+                        // 顶部拖拽指示条与导航栏（支持下滑关闭）
+                        VStack(spacing: 8) {
+                            Capsule()
+                                .fill(Color.white.opacity(0.35))
+                                .frame(width: 40, height: 4.5)
+                                .padding(.top, 8)
 
-                        HStack {
-                            Button {
-                                presentationMode.wrappedValue.dismiss()
-                            } label: {
-                                Image(systemName: "chevron.down")
-                                    .font(.title3.bold())
-                                    .foregroundColor(.white)
-                                    .frame(width: 36, height: 36)
-                            }
-
-                            Spacer()
-
-                            VStack(spacing: 3) {
-                                // 点击专辑名直接跳转专辑详情
+                            HStack {
                                 Button {
-                                    if !track.albumhash.isEmpty {
-                                        navigateToAlbum = true
-                                    }
+                                    dismissPlayer()
                                 } label: {
-                                    HStack(spacing: 3) {
-                                        Text(track.album)
-                                            .font(.caption)
-                                            .lineLimit(1)
-                                        if !track.albumhash.isEmpty {
-                                            Image(systemName: "chevron.right")
-                                                .font(.system(size: 8, weight: .bold))
-                                        }
-                                    }
-                                    .foregroundColor(.white.opacity(0.78))
+                                    Image(systemName: "chevron.down")
+                                        .font(.title3.bold())
+                                        .foregroundColor(.white)
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
                                 }
 
-                                HStack(spacing: 6) {
-                                    Text(track.qualityBadge)
-                                        .font(.system(size: 10, weight: .bold))
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(Color.white.opacity(0.18))
-                                        .foregroundColor(.white)
-                                        .cornerRadius(5)
+                                Spacer()
 
-                                    // 快捷倍速切换菜单（0.5x ~ 2.0x 全格式变速不变调）
-                                    Menu {
-                                        ForEach(PlaybackManager.supportedPlaybackRates, id: \.self) { rate in
-                                            Button {
-                                                playback.setPlaybackRate(rate)
-                                            } label: {
-                                                HStack {
-                                                    Text(rate == 1.0 ? "1.0x（正常速度）" : String(format: "%.2gx", rate))
-                                                    if abs(playback.playbackRate - rate) < 0.01 {
-                                                        Image(systemName: "checkmark")
+                                VStack(spacing: 3) {
+                                    // 点击专辑名直接跳转专辑详情
+                                    Button {
+                                        if !track.albumhash.isEmpty {
+                                            navigateToAlbum = true
+                                        }
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Text(track.album)
+                                                .font(.caption)
+                                                .lineLimit(1)
+                                            if !track.albumhash.isEmpty {
+                                                Image(systemName: "chevron.right")
+                                                    .font(.system(size: 8, weight: .bold))
+                                            }
+                                        }
+                                        .foregroundColor(.white.opacity(0.78))
+                                    }
+
+                                    HStack(spacing: 6) {
+                                        Text(track.qualityBadge)
+                                            .font(.system(size: 10, weight: .bold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(Color.white.opacity(0.18))
+                                            .foregroundColor(.white)
+                                            .cornerRadius(5)
+
+                                        // 快捷倍速切换菜单（0.5x ~ 2.0x 全格式变速不变调）
+                                        Menu {
+                                            ForEach(PlaybackManager.supportedPlaybackRates, id: \.self) { rate in
+                                                Button {
+                                                    playback.setPlaybackRate(rate)
+                                                } label: {
+                                                    HStack {
+                                                        Text(rate == 1.0 ? "1.0x（正常速度）" : String(format: "%.2gx", rate))
+                                                        if abs(playback.playbackRate - rate) < 0.01 {
+                                                            Image(systemName: "checkmark")
+                                                        }
                                                     }
                                                 }
                                             }
+                                        } label: {
+                                            Text(playback.formattedPlaybackRate)
+                                                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(playback.playbackRate == 1.0 ? Color.white.opacity(0.14) : Color.yellow.opacity(0.32))
+                                                .foregroundColor(playback.playbackRate == 1.0 ? .white.opacity(0.85) : .yellow)
+                                                .cornerRadius(5)
                                         }
-                                    } label: {
-                                        Text(playback.formattedPlaybackRate)
-                                            .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(playback.playbackRate == 1.0 ? Color.white.opacity(0.14) : Color.yellow.opacity(0.32))
-                                            .foregroundColor(playback.playbackRate == 1.0 ? .white.opacity(0.85) : .yellow)
-                                            .cornerRadius(5)
-                                    }
 
-                                    if let timerLabel = playback.formattedSleepTimerRemaining {
-                                        Label(timerLabel, systemImage: "moon.zzz.fill")
-                                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.orange.opacity(0.35))
-                                            .foregroundColor(.yellow)
-                                            .cornerRadius(5)
+                                        if let timerLabel = playback.formattedSleepTimerRemaining {
+                                            Label(timerLabel, systemImage: "moon.zzz.fill")
+                                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.orange.opacity(0.35))
+                                                .foregroundColor(.yellow)
+                                                .cornerRadius(5)
+                                        }
                                     }
                                 }
-                            }
 
-                            Spacer()
+                                Spacer()
 
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.25)) {
-                                    showLyrics.toggle()
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.25)) {
+                                        showLyrics.toggle()
+                                    }
+                                } label: {
+                                    Image(systemName: showLyrics ? "quote.bubble.fill" : "quote.bubble")
+                                        .font(.title3)
+                                        .foregroundColor(showLyrics ? .yellow : .white)
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
                                 }
-                            } label: {
-                                Image(systemName: showLyrics ? "quote.bubble.fill" : "quote.bubble")
-                                    .font(.title3)
-                                    .foregroundColor(showLyrics ? .yellow : .white)
-                                    .frame(width: 36, height: 36)
                             }
+                            .padding(.horizontal, 10)
                         }
-                        .padding(.horizontal, 14)
+                        .contentShape(Rectangle())
+                        .gesture(verticalDismissGesture)
 
                         // 中间主区域：大封面（支持左右滑切歌）或 同步歌词
                         if showLyrics {
@@ -168,19 +174,32 @@ struct FullPlayerView: View {
                                     .onChanged { value in
                                         if abs(value.translation.width) > abs(value.translation.height) {
                                             artworkDragOffset = value.translation.width * 0.45
+                                            dismissDragOffset = 0
+                                        } else if value.translation.height > 0 {
+                                            dismissDragOffset = value.translation.height * 0.7
+                                            artworkDragOffset = 0
                                         }
                                     }
                                     .onEnded { value in
                                         let dx = value.translation.width
+                                        let dy = value.translation.height
+                                        if abs(dy) > abs(dx) && dy > 90 {
+                                            triggerLightHaptic()
+                                            dismissPlayer()
+                                            return
+                                        }
                                         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                                             artworkDragOffset = 0
+                                            dismissDragOffset = 0
                                         }
-                                        if dx < -60 {
-                                            triggerLightHaptic()
-                                            playback.playNext(userInitiated: true)
-                                        } else if dx > 60 {
-                                            triggerLightHaptic()
-                                            playback.playPrevious()
+                                        if abs(dx) > abs(dy) {
+                                            if dx < -60 {
+                                                triggerLightHaptic()
+                                                playback.playNext(userInitiated: true)
+                                            } else if dx > 60 {
+                                                triggerLightHaptic()
+                                                playback.playPrevious()
+                                            }
                                         }
                                     }
                             )
@@ -237,6 +256,11 @@ struct FullPlayerView: View {
                                     }
                                 }
                                 Divider()
+                                Button {
+                                    showTrackInfo = true
+                                } label: {
+                                    Label("歌曲文件信息", systemImage: "info.circle")
+                                }
                                 Text("解码引擎：\(playback.activeEngine.rawValue)")
                             } label: {
                                 Image(systemName: "ellipsis.circle")
@@ -414,6 +438,7 @@ struct FullPlayerView: View {
                         .padding(.horizontal, 12)
                         .padding(.bottom, 16)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onChange(of: track.id) { _ in
                         isDraggingSlider = false
                         dragValue = 0
@@ -426,7 +451,8 @@ struct FullPlayerView: View {
                                     albumhash: track.albumhash,
                                     initialTitle: track.album,
                                     playlistVM: playlistVM
-                                ),
+                                )
+                                .navigationBarHidden(false),
                                 isActive: $navigateToAlbum
                             ) { EmptyView() }
 
@@ -435,7 +461,8 @@ struct FullPlayerView: View {
                                     artisthash: track.artists.first?.artisthash ?? "",
                                     initialName: track.artists.first?.name ?? track.artistNames,
                                     playlistVM: playlistVM
-                                ),
+                                )
+                                .navigationBarHidden(false),
                                 isActive: $navigateToArtist
                             ) { EmptyView() }
 
@@ -445,7 +472,8 @@ struct FullPlayerView: View {
                                     initialTitle: FolderBrowserViewModel.title(for: track.folder),
                                     isRoot: false,
                                     playlistVM: playlistVM
-                                ),
+                                )
+                                .navigationBarHidden(false),
                                 isActive: $navigateToFolder
                             ) { EmptyView() }
                         }
@@ -462,55 +490,115 @@ struct FullPlayerView: View {
                             playlistVM: playlistVM
                         )
                     }
+                    .sheet(isPresented: $showTrackInfo) {
+                        TrackInfoSheet(track: track)
+                    }
                 } else {
-                    Text("当前无正在播放的歌曲")
-                        .foregroundColor(.white.opacity(0.75))
+                    VStack(spacing: 16) {
+                        HStack {
+                            Button {
+                                dismissPlayer()
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.title3.bold())
+                                    .foregroundColor(.white)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.top, 8)
+
+                        Spacer()
+
+                        Text("当前无正在播放的歌曲")
+                            .foregroundColor(.white.opacity(0.75))
+
+                        Button("返回") {
+                            dismissPlayer()
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .offset(y: dismissDragOffset)
+            .background(immersiveBackground)
             .navigationBarHidden(true)
         }
         .navigationViewStyle(.stack)
         .preferredColorScheme(.dark)
     }
 
-    // MARK: - 动态沉浸式封面模糊背景
+    private func dismissPlayer() {
+        dismissDragOffset = 0
+        playback.showFullPlayer = false
+        presentationMode.wrappedValue.dismiss()
+    }
+
+    private var verticalDismissGesture: some Gesture {
+        DragGesture(minimumDistance: 16)
+            .onChanged { value in
+                if value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) {
+                    dismissDragOffset = value.translation.height * 0.75
+                }
+            }
+            .onEnded { value in
+                if value.translation.height > 80 {
+                    triggerLightHaptic()
+                    dismissPlayer()
+                } else {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        dismissDragOffset = 0
+                    }
+                }
+            }
+    }
+
+    // MARK: - 动态沉浸式封面模糊背景（GeometryReader 严格约束尺寸，防止 scaledToFill 撑破屏幕宽度）
 
     private var immersiveBackground: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.09, green: 0.10, blue: 0.18),
-                    Color(red: 0.04, green: 0.04, blue: 0.08)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+        GeometryReader { geo in
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.09, green: 0.10, blue: 0.18),
+                        Color(red: 0.04, green: 0.04, blue: 0.08)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
 
-            if let art = playback.currentArtworkImage {
-                Image(uiImage: art)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .blur(radius: 58, opaque: true)
-                    .scaleEffect(1.25)
-                    .opacity(0.62)
-                    .ignoresSafeArea()
-                    .animation(.easeInOut(duration: 0.6), value: playback.currentTrack?.trackhash)
+                if let art = playback.currentArtworkImage {
+                    Image(uiImage: art)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .blur(radius: 58, opaque: true)
+                        .scaleEffect(1.25)
+                        .opacity(0.62)
+                        .clipped()
+                        .animation(.easeInOut(duration: 0.6), value: playback.currentTrack?.trackhash)
+                }
+
+                // 暗色层次渐变遮罩，保证高亮度封面下文字依然清晰锐利
+                LinearGradient(
+                    colors: [
+                        Color.black.opacity(0.32),
+                        Color.black.opacity(0.45),
+                        Color.black.opacity(0.78)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
-
-            // 暗色层次渐变遮罩，保证高亮度封面下文字依然清晰锐利
-            LinearGradient(
-                colors: [
-                    Color.black.opacity(0.32),
-                    Color.black.opacity(0.45),
-                    Color.black.opacity(0.78)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
+        .ignoresSafeArea()
     }
 
     // MARK: - 睡眠定时器菜单

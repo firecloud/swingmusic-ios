@@ -13,6 +13,7 @@ struct TrackRowView: View {
 
     @ObservedObject private var playback = PlaybackManager.shared
     @ObservedObject private var cache = AudioCacheManager.shared
+    @State private var showTrackInfo: Bool = false
 
     private var isCurrent: Bool {
         playback.currentTrack?.trackhash == track.trackhash
@@ -151,6 +152,14 @@ struct TrackRowView: View {
                         Label("离线下载", systemImage: "arrow.down.circle")
                     }
                 }
+
+                Divider()
+
+                Button {
+                    showTrackInfo = true
+                } label: {
+                    Label("歌曲信息", systemImage: "info.circle")
+                }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.body)
@@ -160,6 +169,9 @@ struct TrackRowView: View {
             }
         }
         .padding(.vertical, 2)
+        .sheet(isPresented: $showTrackInfo) {
+            TrackInfoSheet(track: track)
+        }
     }
 
     @ViewBuilder

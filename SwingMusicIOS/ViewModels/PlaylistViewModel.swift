@@ -19,7 +19,10 @@ final class PlaylistViewModel: ObservableObject {
                 if lhs.pinned != rhs.pinned { return lhs.pinned }
                 return false
             }
+        } catch is CancellationError {
+            return
         } catch {
+            if (error as? URLError)?.code == .cancelled { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -56,7 +59,10 @@ final class PlaylistViewModel: ObservableObject {
         do {
             try await APIClient.shared.deletePlaylist(playlistID: playlist.id)
             playlists.removeAll { $0.id == playlist.id }
+        } catch is CancellationError {
+            return
         } catch {
+            if (error as? URLError)?.code == .cancelled { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -66,7 +72,10 @@ final class PlaylistViewModel: ObservableObject {
         do {
             try await APIClient.shared.togglePinPlaylist(playlistID: playlist.id)
             await loadPlaylists()
+        } catch is CancellationError {
+            return
         } catch {
+            if (error as? URLError)?.code == .cancelled { return }
             errorMessage = error.localizedDescription
         }
     }

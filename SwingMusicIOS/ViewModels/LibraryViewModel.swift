@@ -45,7 +45,10 @@ final class LibraryViewModel: ObservableObject {
 
         do {
             homeSections = try await APIClient.shared.fetchHomeSections(limit: 12)
+        } catch is CancellationError {
+            return
         } catch {
+            if (error as? URLError)?.code == .cancelled { return }
             homeError = error.localizedDescription
         }
     }

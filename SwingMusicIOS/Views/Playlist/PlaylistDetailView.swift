@@ -20,8 +20,9 @@ struct PlaylistDetailView: View {
     @State private var trackForPlaylist: Track?
     @State private var coverReloadToken = UUID()
 
-    // 批量多选状态
+    // 批量多选状态 & 拖拽排序状态
     @State private var isSelecting: Bool = false
+    @State private var isReordering: Bool = false
     @State private var selectedTrackHashes: Set<String> = []
     @State private var batchPayload: BatchPlaylistPayload?
 
@@ -72,7 +73,7 @@ struct PlaylistDetailView: View {
                                 .foregroundColor(.secondary)
                         }
 
-                        if !isSelecting {
+                        if !isSelecting && !isReordering {
                             HStack(spacing: 12) {
                                 Button {
                                     playback.playTracks(tracks, startingAt: 0, source: "pl:\(playlistID)")
@@ -107,7 +108,13 @@ struct PlaylistDetailView: View {
                 }
 
                 Section(header: HStack {
-                    Text(isSelecting ? "已选 \(selectedTrackHashes.count) / \(tracks.count) 首" : "歌曲列表")
+                    if isSelecting {
+                        Text("已选 \(selectedTrackHashes.count) / \(tracks.count) 首")
+                    } else if isReordering {
+                        Text("拖动右侧手柄调整顺序")
+                    } else {
+                        Text("歌曲列表")
+                    }
                     Spacer()
                     if isSelecting && !tracks.isEmpty {
                         Button(selectedTrackHashes.count == tracks.count ? "取消全选" : "全选") {
@@ -125,6 +132,28 @@ struct PlaylistDetailView: View {
                     } else if tracks.isEmpty {
                         Text("歌单暂无歌曲")
                             .foregroundColor(.secondary)
+                    } else if isReordering {
+                        ForEach(tracks) { track in
+                            HStack(spacing: 12) {
+                                ArtworkView(
+                                    source: .track(image: track.image, albumhash: track.albumhash, trackhash: track.trackhash, size: "small"),
+                                    cornerRadius: 6
+                                )
+                                .frame(width: 42, height: 42)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(track.title)
+                                        .font(.body)
+                                        .lineLimit(1)
+                                    Text(track.artistNames)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .onMove(perform: handleMoveTracks)
                     } else {
                         ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                             if isSelecting {
@@ -163,6 +192,7 @@ struct PlaylistDetailView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .environment(\.editMode, .constant(isReordering ? .active : .inactive))
 
             if isSelecting {
                 BatchActionToolbar(
@@ -192,6 +222,10 @@ struct PlaylistDetailView: View {
                     Button("完成") {
                         exitSelection()
                     }
+                } else if isReordering {
+                    Button("完成") {
+                        isReordering = false
+                    }
                 } else {
                     Menu {
                         Button {
@@ -201,6 +235,14 @@ struct PlaylistDetailView: View {
                             Label("批量多选歌曲", systemImage: "checkmark.circle")
                         }
                         .disabled(tracks.isEmpty)
+
+                        if !isSystem && tracks.count > 1 {
+                            Button {
+                                isReordering = true
+                            } label: {
+                                Label("拖拽调整歌曲顺序", systemImage: "arrow.up.arrow.down")
+                            }
+                        }
 
                         Button {
                             cache.downloadTracks(tracks)
@@ -385,6 +427,31 @@ struct PlaylistDetailView: View {
             await playlistVM.loadPlaylists()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func handleMoveTracks(from source: IndexSet, to destination: Int) {
+        guard let firstIndex = source.first, firstIndex < tracks.count else { return }
+        let previousTracks = tracks
+        let movedTrack = tracks[firstIndex]
+
+        tracks.move(fromOffsets: source, toOffset: destination)
+
+        let newIndex = destination > firstIndex ? destination - 1 : destination
+        let beforeHash: String? = (newIndex + 1 < tracks.count) ? tracks[newIndex + 1].trackhash : nil
+
+        Task {
+            do {
+                try await APIClient.shared.moveTrackInPlaylist(
+                    playlistID: playlistID,
+                    trackhash: movedTrack.trackhash,
+                    beforeTrackhash: beforeHash
+                )
+                errorMessage = nil
+            } catch {
+                tracks = previousTracks
+                errorMessage = "调整顺序失败：\(error.localizedDescription)"
+            }
         }
     }
 }

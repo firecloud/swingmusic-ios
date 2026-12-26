@@ -117,3 +117,13 @@
 
 ## 2026-12-26 — 新增跨机开发接力文档 HANDOFF.md
 - 新增 [HANDOFF.md](file:///h:/swingmusic/HANDOFF.md)：沉淀完整项目架构、Swing Music v3.0.0 API 实测差异、iOS 15 与 GitHub Actions 避坑红线及发版流程，便于在另一台设备的 Antigravity 无缝接手开发。
+
+## 2026-12-27 — 修复启动文件夹加载失败与播放器无法退出 + 歌单排序/曲目信息/收藏一键离线（v1.5.0）
+- **深度修复两项核心问题**：
+  - 修复刚启动点「文件夹」必现「目录加载失败」：在 [APIClient.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Networking/APIClient.swift) 中透传 `CancellationError` / `URLError.cancelled` 避免 SwiftUI `.task` 瞬时取消被误判为网络错误或触发线路切换；在 [FolderBrowserViewModel.swift](file:///g:/projects/swingmusic/SwingMusicIOS/ViewModels/FolderBrowserViewModel.swift)、[LibraryViewModel.swift](file:///g:/projects/swingmusic/SwingMusicIOS/ViewModels/LibraryViewModel.swift)、[PlaylistViewModel.swift](file:///g:/projects/swingmusic/SwingMusicIOS/ViewModels/PlaylistViewModel.swift) 中忽略取消异常并等待端点就绪；在 [FolderBrowserView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Folder/FolderBrowserView.swift) 移除 `didInitialLoad` 锁死逻辑。
+  - 修复播放详情页无法返回或退出：重构 [FullPlayerView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Player/FullPlayerView.swift) 动态封面模糊背景为 `.background(immersiveBackground)` + `GeometryReader` 严格裁剪，彻底消除 `scaledToFill()` 撑破屏幕宽度导致关闭按钮被挤出屏幕的问题；新增顶部与封面区向下滑动关闭手势、扩大左上角返回按钮热区、无曲目兜底返回按钮，以及跳转专辑/艺人/文件夹时显式恢复导航栏。
+- **新增三项实用功能**：
+  - **歌单内歌曲拖拽排序**（[APIClient.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Networking/APIClient.swift)、[PlaylistDetailView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Playlist/PlaylistDetailView.swift)）：对接 `POST /playlists/<id>/move`，支持在歌单右上角进入拖拽排序模式，拖动右侧手柄调整顺序并即时同步服务端（失败自动回滚）。
+  - **歌曲文件信息 / 元数据详情弹窗**（[TrackInfoSheet.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Components/TrackInfoSheet.swift)、[TrackRowView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Components/TrackRowView.swift)、[FullPlayerView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Player/FullPlayerView.swift)）：支持在任意曲目菜单与全屏播放器菜单查看编码格式、码率、时长、碟号/曲目号、解码引擎、本地离线/缓存状态与真实文件大小，支持一键复制文件路径与 Hash。
+  - **收藏曲目一键离线下载 / 同步**（[LibraryView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Library/LibraryView.swift)）：在「我的收藏」顶部新增播放全部、随机播放与一键离线同步全部未下载收藏歌曲（实时显示 `已离线/总数` 进度）。
+- 升级 [project.yml](file:///g:/projects/swingmusic/project.yml) 版本号至 `1.5.0` (build 8)，同步更新 [SettingsView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Settings/SettingsView.swift)。

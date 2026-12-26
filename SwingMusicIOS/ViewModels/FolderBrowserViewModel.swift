@@ -138,6 +138,10 @@ final class FolderBrowserViewModel: ObservableObject {
     }
 
     func load(forceRefresh: Bool = false) async {
+        if !forceRefresh && isLoading {
+            return
+        }
+
         let cacheKey = FolderMemoryCache.shared.key(
             path: currentPath,
             sortTracksBy: sortTracksBy,
@@ -157,6 +161,11 @@ final class FolderBrowserViewModel: ObservableObject {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
+
+        // 刚启动时若端点尚未就绪，先等待最优线路解析
+        if APIClient.shared.baseURL.isEmpty {
+            _ = await EndpointRouter.shared.resolveBestEndpoint()
+        }
 
         do {
             let res = try await APIClient.shared.fetchFolder(
@@ -182,7 +191,12 @@ final class FolderBrowserViewModel: ObservableObject {
                 ),
                 for: cacheKey
             )
+        } catch is CancellationError {
+            return
         } catch {
+            if (error as? URLError)?.code == .cancelled {
+                return
+            }
             errorMessage = error.localizedDescription
         }
     }

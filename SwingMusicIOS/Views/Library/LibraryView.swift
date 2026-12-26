@@ -221,19 +221,78 @@ struct FavoritesDetailView: View {
     var embedded: Bool = false
 
     @ObservedObject private var playback = PlaybackManager.shared
+    @ObservedObject private var cache = AudioCacheManager.shared
     @State private var trackForPlaylist: Track?
+    @State private var offlineSyncTip: String?
+
+    private var offlineFavoriteCount: Int {
+        libraryVM.favoriteTracks.filter { cache.isDownloaded(trackhash: $0.trackhash) }.count
+    }
+
+    private var missingOfflineFavorites: [Track] {
+        libraryVM.favoriteTracks.filter { !cache.isDownloaded(trackhash: $0.trackhash) }
+    }
 
     var body: some View {
         List {
             if !libraryVM.favoriteTracks.isEmpty {
-                Section(header: HStack {
-                    Text("收藏歌曲 (\(libraryVM.favoriteTracks.count))")
-                    Spacer()
-                    Button("全部播放") {
-                        playback.playTracks(libraryVM.favoriteTracks, startingAt: 0, source: "fav:tracks")
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button {
+                                playback.playTracks(libraryVM.favoriteTracks, startingAt: 0, source: "fav:tracks")
+                            } label: {
+                                Label("全部播放", systemImage: "play.fill")
+                                    .font(.subheadline.bold())
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button {
+                                playback.shuffleAndPlay(libraryVM.favoriteTracks, source: "fav:tracks")
+                            } label: {
+                                Label("随机", systemImage: "shuffle")
+                                    .font(.subheadline.bold())
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+
+                        // 一键离线同步所有收藏歌曲
+                        Button {
+                            let pending = missingOfflineFavorites
+                            if !pending.isEmpty {
+                                cache.downloadTracks(pending)
+                                offlineSyncTip = "已将 \(pending.count) 首未离线收藏加入下载队列"
+                            } else {
+                                offlineSyncTip = "所有收藏歌曲均已离线保存"
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: missingOfflineFavorites.isEmpty ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                                    .foregroundColor(missingOfflineFavorites.isEmpty ? .green : .accentColor)
+                                Text(missingOfflineFavorites.isEmpty ? "已全部离线保存" : "一键离线全部收藏（待下载 \(missingOfflineFavorites.count) 首）")
+                                    .font(.subheadline)
+                                    .foregroundColor(.primary)
+                                Spacer()
+                                Text("\(offlineFavoriteCount)/\(libraryVM.favoriteTracks.count)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.plain)
+
+                        if let tip = offlineSyncTip {
+                            Text(tip)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                     }
-                    .font(.caption)
-                }) {
+                    .padding(.vertical, 4)
+                }
+
+                Section(header: Text("收藏歌曲 (\(libraryVM.favoriteTracks.count))")) {
                     ForEach(Array(libraryVM.favoriteTracks.enumerated()), id: \.element.id) { idx, track in
                         TrackRowView(
                             track: track,

@@ -198,6 +198,9 @@ final class APIClient {
         do {
             (data, response) = try await session.data(for: req)
         } catch {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
+            }
             // 网络不可达或超时时，若开启了双地址自动切换，尝试无缝切换另一条线路并重试一次
             if allowRetry {
                 let switched = await EndpointRouter.shared.failoverIfPossible()
@@ -595,6 +598,20 @@ final class APIClient {
                     ["trackhash": trackhash, "index": index]
                 ]
             ]
+        )
+    }
+
+    /// 调整歌单内曲目顺序（对齐 Swing Music POST /playlists/<id>/move）
+    /// - Parameters:
+    ///   - trackhash: 被移动的曲目 trackhash
+    ///   - beforeTrackhash: 目标位置的下一首曲目 trackhash；nil 表示移至歌单末尾
+    func moveTrackInPlaylist(playlistID: String, trackhash: String, beforeTrackhash: String?) async throws {
+        var body: [String: Any] = ["trackhash": trackhash]
+        body["before"] = beforeTrackhash ?? NSNull()
+        _ = try await requestData(
+            path: "/playlists/\(playlistID)/move",
+            method: "POST",
+            jsonBody: body
         )
     }
 
