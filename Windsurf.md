@@ -127,3 +127,8 @@
   - **歌曲文件信息 / 元数据详情弹窗**（[TrackInfoSheet.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Components/TrackInfoSheet.swift)、[TrackRowView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Components/TrackRowView.swift)、[FullPlayerView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Player/FullPlayerView.swift)）：支持在任意曲目菜单与全屏播放器菜单查看编码格式、码率、时长、碟号/曲目号、解码引擎、本地离线/缓存状态与真实文件大小，支持一键复制文件路径与 Hash。
   - **收藏曲目一键离线下载 / 同步**（[LibraryView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Library/LibraryView.swift)）：在「我的收藏」顶部新增播放全部、随机播放与一键离线同步全部未下载收藏歌曲（实时显示 `已离线/总数` 进度）。
 - 升级 [project.yml](file:///g:/projects/swingmusic/project.yml) 版本号至 `1.5.0` (build 8)，同步更新 [SettingsView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Settings/SettingsView.swift)。
+
+## 2026-12-28 — 根治非正方形封面撑爆全屏播放器宽度导致无法退出问题（v1.5.1）
+- 重构 [ArtworkView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Components/ArtworkView.swift)：将 `Image.resizable().scaledToFill()` 移入 `Color.overlay(GeometryReader { ... })` 内并按精确宽高裁剪，彻底消除非 1:1 宽图/高图在 `ZStack` 中撑爆父容器布局宽度的隐患。
+- 加固 [FullPlayerView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Player/FullPlayerView.swift)：外层通过 `GeometryReader` 将播放页严格锁定为屏幕宽度（彻底保证左上角关闭按钮、右上角歌词按钮、曲目信息、进度条时间与底部 5 键全部完整显示在屏内）；左上角返回按钮增加半透明圆形底提升辨识度；下滑关闭手势新增快速轻扫识别（`predictedEndTranslation.height > 140`），一滑即退。
+- 升级 [project.yml](file:///g:/projects/swingmusic/project.yml) 版本号至 `1.5.1` (build 9)，同步更新 [SettingsView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Settings/SettingsView.swift)。

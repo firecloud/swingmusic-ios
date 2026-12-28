@@ -48,28 +48,34 @@ struct FullPlayerView: View {
 
     var body: some View {
         NavigationView {
-            Group {
-                if let track = playback.currentTrack {
-                    VStack(spacing: 16) {
-                        // 顶部拖拽指示条与导航栏（支持下滑关闭）
-                        VStack(spacing: 8) {
-                            Capsule()
-                                .fill(Color.white.opacity(0.35))
-                                .frame(width: 40, height: 4.5)
-                                .padding(.top, 8)
+            GeometryReader { screenGeo in
+                let artSize = min(max(screenGeo.size.width - 56, 200), 320)
 
-                            HStack {
-                                Button {
-                                    dismissPlayer()
-                                } label: {
-                                    Image(systemName: "chevron.down")
-                                        .font(.title3.bold())
-                                        .foregroundColor(.white)
-                                        .frame(width: 44, height: 44)
-                                        .contentShape(Rectangle())
-                                }
+                Group {
+                    if let track = playback.currentTrack {
+                        VStack(spacing: 14) {
+                            // 顶部拖拽指示条与导航栏（支持下滑关闭）
+                            VStack(spacing: 6) {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.4))
+                                    .frame(width: 40, height: 4.5)
+                                    .padding(.top, 8)
 
-                                Spacer()
+                                HStack {
+                                    Button {
+                                        dismissPlayer()
+                                    } label: {
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 17, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .frame(width: 36, height: 36)
+                                            .background(Color.white.opacity(0.14))
+                                            .clipShape(Circle())
+                                            .frame(width: 44, height: 44)
+                                            .contentShape(Rectangle())
+                                    }
+
+                                    Spacer(minLength: 8)
 
                                 VStack(spacing: 3) {
                                     // 点击专辑名直接跳转专辑详情
@@ -154,36 +160,36 @@ struct FullPlayerView: View {
                         .contentShape(Rectangle())
                         .gesture(verticalDismissGesture)
 
-                        // 中间主区域：大封面（支持左右滑切歌）或 同步歌词
+                        // 中间主区域：大封面（支持左右滑切歌 & 下滑关闭）或 同步歌词
                         if showLyrics {
                             lyricsSection(for: track)
+                                .frame(height: artSize)
                         } else {
                             ArtworkView(
                                 source: .track(image: track.image, albumhash: track.albumhash, trackhash: track.trackhash, size: "large"),
                                 cornerRadius: 18
                             )
-                            .aspectRatio(1, contentMode: .fit)
+                            .frame(width: artSize, height: artSize)
                             .scaleEffect(playback.isPlaying ? 1.0 : 0.94)
                             .offset(x: artworkDragOffset)
                             .shadow(color: Color.black.opacity(0.45), radius: 24, x: 0, y: 12)
-                            .padding(.horizontal, 26)
-                            .frame(maxHeight: 330)
                             .animation(.spring(response: 0.35, dampingFraction: 0.78), value: playback.isPlaying)
                             .gesture(
-                                DragGesture(minimumDistance: 20)
+                                DragGesture(minimumDistance: 16)
                                     .onChanged { value in
                                         if abs(value.translation.width) > abs(value.translation.height) {
                                             artworkDragOffset = value.translation.width * 0.45
                                             dismissDragOffset = 0
                                         } else if value.translation.height > 0 {
-                                            dismissDragOffset = value.translation.height * 0.7
+                                            dismissDragOffset = value.translation.height * 0.75
                                             artworkDragOffset = 0
                                         }
                                     }
                                     .onEnded { value in
                                         let dx = value.translation.width
                                         let dy = value.translation.height
-                                        if abs(dy) > abs(dx) && dy > 90 {
+                                        let predictedDy = value.predictedEndTranslation.height
+                                        if abs(dy) > abs(dx) && (dy > 65 || predictedDy > 140) {
                                             triggerLightHaptic()
                                             dismissPlayer()
                                             return
@@ -193,10 +199,10 @@ struct FullPlayerView: View {
                                             dismissDragOffset = 0
                                         }
                                         if abs(dx) > abs(dy) {
-                                            if dx < -60 {
+                                            if dx < -55 {
                                                 triggerLightHaptic()
                                                 playback.playNext(userInitiated: true)
-                                            } else if dx > 60 {
+                                            } else if dx > 55 {
                                                 triggerLightHaptic()
                                                 playback.playPrevious()
                                             }
@@ -438,7 +444,7 @@ struct FullPlayerView: View {
                         .padding(.horizontal, 12)
                         .padding(.bottom, 16)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(width: screenGeo.size.width, height: screenGeo.size.height)
                     .onChange(of: track.id) { _ in
                         isDraggingSlider = false
                         dragValue = 0
@@ -522,11 +528,13 @@ struct FullPlayerView: View {
 
                         Spacer()
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(width: screenGeo.size.width, height: screenGeo.size.height)
                 }
             }
+            .frame(width: screenGeo.size.width, height: screenGeo.size.height)
             .offset(y: dismissDragOffset)
             .background(immersiveBackground)
+            }
             .navigationBarHidden(true)
         }
         .navigationViewStyle(.stack)
@@ -540,14 +548,14 @@ struct FullPlayerView: View {
     }
 
     private var verticalDismissGesture: some Gesture {
-        DragGesture(minimumDistance: 16)
+        DragGesture(minimumDistance: 12)
             .onChanged { value in
                 if value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) {
                     dismissDragOffset = value.translation.height * 0.75
                 }
             }
             .onEnded { value in
-                if value.translation.height > 80 {
+                if value.translation.height > 60 || value.predictedEndTranslation.height > 140 {
                     triggerLightHaptic()
                     dismissPlayer()
                 } else {

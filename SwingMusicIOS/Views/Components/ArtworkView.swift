@@ -58,24 +58,28 @@ struct ArtworkView: View {
     }
 
     var body: some View {
-        ZStack {
-            Color(UIColor.secondarySystemFill)
-
-            if let image = displayedImage {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: placeholderIcon)
-                    .font(.title3)
-                    .foregroundColor(.secondary.opacity(0.7))
+        Color(UIColor.secondarySystemFill)
+            .overlay(
+                GeometryReader { geo in
+                    if let image = displayedImage {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                    } else {
+                        Image(systemName: placeholderIcon)
+                            .font(.title3)
+                            .foregroundColor(.secondary.opacity(0.7))
+                            .frame(width: geo.size.width, height: geo.size.height)
+                    }
+                }
+            )
+            .clipped()
+            .clipShape(ClippedArtworkShape(isCircular: isCircular, cornerRadius: cornerRadius))
+            .task(id: source) {
+                await loadIfNeeded()
             }
-        }
-        .clipped()
-        .clipShape(ClippedArtworkShape(isCircular: isCircular, cornerRadius: cornerRadius))
-        .task(id: source) {
-            await loadIfNeeded()
-        }
     }
 
     private var placeholderIcon: String {
