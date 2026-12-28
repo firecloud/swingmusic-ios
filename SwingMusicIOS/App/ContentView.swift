@@ -62,8 +62,10 @@ struct ContentView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .fullScreenCover(isPresented: $playback.showFullPlayer) {
-            FullPlayerView(playlistVM: playlistVM)
+        .sheet(isPresented: $playback.showFullPlayer) {
+            FullPlayerView(playlistVM: playlistVM) {
+                playback.showFullPlayer = false
+            }
         }
     }
 }

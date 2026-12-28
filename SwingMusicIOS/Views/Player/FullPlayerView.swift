@@ -30,20 +30,32 @@ struct FullPlayerView: View {
     @ObservedObject private var progress = PlaybackProgressStore.shared
     @ObservedObject private var cache = AudioCacheManager.shared
     @ObservedObject var playlistVM: PlaylistViewModel
+    var onDismiss: (() -> Void)? = nil
 
     @Environment(\.presentationMode) private var presentationMode
 
+    private enum ActiveSheet: Identifiable {
+        case queue
+        case addToPlaylist(Track)
+        case trackInfo(Track)
+
+        var id: String {
+            switch self {
+            case .queue: return "queue"
+            case .addToPlaylist(let t): return "playlist-\(t.trackhash)"
+            case .trackInfo(let t): return "info-\(t.trackhash)"
+            }
+        }
+    }
+
     @State private var showLyrics: Bool = false
-    @State private var showQueue: Bool = false
-    @State private var showAddToPlaylist: Bool = false
-    @State private var showTrackInfo: Bool = false
+    @State private var activeSheet: ActiveSheet?
     @State private var navigateToAlbum: Bool = false
     @State private var navigateToArtist: Bool = false
     @State private var navigateToFolder: Bool = false
     @State private var isDraggingSlider: Bool = false
     @State private var dragValue: Double = 0
     @State private var artworkDragOffset: CGFloat = 0
-    @State private var dismissDragOffset: CGFloat = 0
     @AppStorage("pref_lyrics_font_scale") private var lyricsFontScale: Int = 1 // 0: 小 1: 中 2: 大
 
     var body: some View {
@@ -69,11 +81,12 @@ struct FullPlayerView: View {
                                             .font(.system(size: 17, weight: .bold))
                                             .foregroundColor(.white)
                                             .frame(width: 36, height: 36)
-                                            .background(Color.white.opacity(0.14))
+                                            .background(Color.white.opacity(0.16))
                                             .clipShape(Circle())
                                             .frame(width: 44, height: 44)
                                             .contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.plain)
 
                                     Spacer(minLength: 8)
 
@@ -157,10 +170,8 @@ struct FullPlayerView: View {
                             }
                             .padding(.horizontal, 10)
                         }
-                        .contentShape(Rectangle())
-                        .gesture(verticalDismissGesture)
 
-                        // 中间主区域：大封面（支持左右滑切歌 & 下滑关闭）或 同步歌词
+                        // 中间主区域：大封面（支持左右滑切歌）或 同步歌词
                         if showLyrics {
                             lyricsSection(for: track)
                                 .frame(height: artSize)
@@ -174,31 +185,20 @@ struct FullPlayerView: View {
                             .offset(x: artworkDragOffset)
                             .shadow(color: Color.black.opacity(0.45), radius: 24, x: 0, y: 12)
                             .animation(.spring(response: 0.35, dampingFraction: 0.78), value: playback.isPlaying)
-                            .gesture(
-                                DragGesture(minimumDistance: 16)
+                            .simultaneousGesture(
+                                DragGesture(minimumDistance: 24)
                                     .onChanged { value in
-                                        if abs(value.translation.width) > abs(value.translation.height) {
+                                        if abs(value.translation.width) > abs(value.translation.height) * 1.2 {
                                             artworkDragOffset = value.translation.width * 0.45
-                                            dismissDragOffset = 0
-                                        } else if value.translation.height > 0 {
-                                            dismissDragOffset = value.translation.height * 0.75
-                                            artworkDragOffset = 0
                                         }
                                     }
                                     .onEnded { value in
                                         let dx = value.translation.width
                                         let dy = value.translation.height
-                                        let predictedDy = value.predictedEndTranslation.height
-                                        if abs(dy) > abs(dx) && (dy > 65 || predictedDy > 140) {
-                                            triggerLightHaptic()
-                                            dismissPlayer()
-                                            return
-                                        }
                                         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                                             artworkDragOffset = 0
-                                            dismissDragOffset = 0
                                         }
-                                        if abs(dx) > abs(dy) {
+                                        if abs(dx) > abs(dy) * 1.2 {
                                             if dx < -55 {
                                                 triggerLightHaptic()
                                                 playback.playNext(userInitiated: true)
@@ -263,7 +263,7 @@ struct FullPlayerView: View {
                                 }
                                 Divider()
                                 Button {
-                                    showTrackInfo = true
+                                    activeSheet = .trackInfo(track)
                                 } label: {
                                     Label("歌曲文件信息", systemImage: "info.circle")
                                 }
@@ -416,7 +416,7 @@ struct FullPlayerView: View {
                                 .frame(maxWidth: .infinity)
 
                             Button {
-                                showAddToPlaylist = true
+                                activeSheet = .addToPlaylist(track)
                             } label: {
                                 VStack(spacing: 4) {
                                     Image(systemName: "plus.rectangle.on.folder")
@@ -429,7 +429,7 @@ struct FullPlayerView: View {
                             .frame(maxWidth: .infinity)
 
                             Button {
-                                showQueue = true
+                                activeSheet = .queue
                             } label: {
                                 VStack(spacing: 4) {
                                     Image(systemName: "list.bullet")
@@ -485,19 +485,20 @@ struct FullPlayerView: View {
                         }
                         .hidden()
                     )
-                    .sheet(isPresented: $showQueue) {
-                        QueueSheetView(playlistVM: playlistVM)
-                    }
-                    .sheet(isPresented: $showAddToPlaylist) {
-                        AddToPlaylistSheet(
-                            itemType: "tracks",
-                            itemHash: track.trackhash,
-                            itemTitle: track.title,
-                            playlistVM: playlistVM
-                        )
-                    }
-                    .sheet(isPresented: $showTrackInfo) {
-                        TrackInfoSheet(track: track)
+                    .sheet(item: $activeSheet) { sheet in
+                        switch sheet {
+                        case .queue:
+                            QueueSheetView(playlistVM: playlistVM)
+                        case .addToPlaylist(let t):
+                            AddToPlaylistSheet(
+                                itemType: "tracks",
+                                itemHash: t.trackhash,
+                                itemTitle: t.title,
+                                playlistVM: playlistVM
+                            )
+                        case .trackInfo(let t):
+                            TrackInfoSheet(track: t)
+                        }
                     }
                 } else {
                     VStack(spacing: 16) {
@@ -532,8 +533,7 @@ struct FullPlayerView: View {
                 }
             }
             .frame(width: screenGeo.size.width, height: screenGeo.size.height)
-            .offset(y: dismissDragOffset)
-            .background(immersiveBackground)
+            .background(immersiveBackground.allowsHitTesting(false))
             }
             .navigationBarHidden(true)
         }
@@ -542,28 +542,17 @@ struct FullPlayerView: View {
     }
 
     private func dismissPlayer() {
-        dismissDragOffset = 0
+        onDismiss?()
         playback.showFullPlayer = false
         presentationMode.wrappedValue.dismiss()
-    }
-
-    private var verticalDismissGesture: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                if value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) {
-                    dismissDragOffset = value.translation.height * 0.75
-                }
+        // UIKit 兜底：防止 iOS 15 SwiftUI 偶发忽略 binding/presentationMode 关闭
+        DispatchQueue.main.async {
+            if let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene,
+               let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController,
+               let presented = root.presentedViewController {
+                presented.dismiss(animated: true)
             }
-            .onEnded { value in
-                if value.translation.height > 60 || value.predictedEndTranslation.height > 140 {
-                    triggerLightHaptic()
-                    dismissPlayer()
-                } else {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                        dismissDragOffset = 0
-                    }
-                }
-            }
+        }
     }
 
     // MARK: - 动态沉浸式封面模糊背景（GeometryReader 严格约束尺寸，防止 scaledToFill 撑破屏幕宽度）

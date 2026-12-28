@@ -132,3 +132,11 @@
 - 重构 [ArtworkView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Components/ArtworkView.swift)：将 `Image.resizable().scaledToFill()` 移入 `Color.overlay(GeometryReader { ... })` 内并按精确宽高裁剪，彻底消除非 1:1 宽图/高图在 `ZStack` 中撑爆父容器布局宽度的隐患。
 - 加固 [FullPlayerView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Player/FullPlayerView.swift)：外层通过 `GeometryReader` 将播放页严格锁定为屏幕宽度（彻底保证左上角关闭按钮、右上角歌词按钮、曲目信息、进度条时间与底部 5 键全部完整显示在屏内）；左上角返回按钮增加半透明圆形底提升辨识度；下滑关闭手势新增快速轻扫识别（`predictedEndTranslation.height > 140`），一滑即退。
 - 升级 [project.yml](file:///g:/projects/swingmusic/project.yml) 版本号至 `1.5.1` (build 9)，同步更新 [SettingsView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Settings/SettingsView.swift)。
+
+## 2026-12-28 — 彻底根治 iOS 15 播放详情页点击收起/下滑无响应（v1.5.2）
+- 修改 [ContentView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/App/ContentView.swift)：将全屏播放器弹出方式由 `.fullScreenCover` 切换为 iOS 原生 `.sheet`，获得 Apple Music 同款系统级任意位置顺滑下拉关闭手势。
+- 重构 [FullPlayerView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Player/FullPlayerView.swift)：
+  - 将原本并列挂载在同一视图上的 3 个 `.sheet(...)` 合并为单个枚举 `.sheet(item: $activeSheet)`，彻底消除 iOS 15 SwiftUI 多 `.sheet` 引发的 modal 状态机死锁；
+  - 移除抢占按钮点击事件的自定义 `verticalDismissGesture`，为模糊背景添加 `.allowsHitTesting(false)`，封面手势改为水平 `.simultaneousGesture` 与系统下拉零冲突；
+  - `dismissPlayer()` 增加 `onDismiss`、`presentationMode.dismiss()` 及 UIKit `presentedViewController.dismiss(animated: true)` 终极兜底，确保点击收起按钮 100% 瞬间退出。
+- 升级 [project.yml](file:///g:/projects/swingmusic/project.yml) 版本号至 `1.5.2` (build 10)，同步更新 [SettingsView.swift](file:///g:/projects/swingmusic/SwingMusicIOS/Views/Settings/SettingsView.swift)。

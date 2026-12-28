@@ -242,7 +242,7 @@ struct SettingsView: View {
                 HStack {
                     Text("目标系统")
                     Spacer()
-                    Text("iOS 15.0+ (TrollStore 适配 · v1.5.1)")
+                    Text("iOS 15.0+ (TrollStore 适配 · v1.5.2)")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
